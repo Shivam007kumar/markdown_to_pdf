@@ -2,6 +2,7 @@ import os
 import re
 import smtplib
 import subprocess
+import sys
 import json
 import urllib.request
 import datetime
@@ -254,6 +255,7 @@ def run_health_check(is_weekly=False):
             for i, err in enumerate(errors, 1):
                 body += f"{i}. {err}\n"
             send_alert("Weekly Status Report: Issues Detected", body)
+            sys.exit(1)  # Signal failure so monitoring surfaces the error
         else:
             send_alert("Weekly Status Report: All Clear", body)
     else:
@@ -263,6 +265,7 @@ def run_health_check(is_weekly=False):
             for i, err in enumerate(errors, 1):
                 body += f"{i}. {err}\n\n"
             send_alert("System Health Check Failed", body)
+            sys.exit(1)  # Signal failure so CI/CD and monitoring surfaces the error
         else:
             print("Health check passed. No errors found.")
 

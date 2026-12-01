@@ -117,10 +117,16 @@ function SharedView({ id }) {
     );
   }
 
-  // Sanitize CSS: strip @import and external url() references
+  // Defense-in-depth CSS sanitizer: mirrors the backend sanitize_css function.
+  // Strips @import, expression(), javascript:, external url(), and all < > characters
+  // so an attacker-supplied CSS cannot break out of the <style> block.
   const sanitizedCss = (doc.custom_css || '')
-    .replace(/@import[^;]*;/gi, '')
-    .replace(/url\s*\(\s*["']?(https?:|\/\/)[^)]*["']?\s*\)/gi, 'url()');
+    .replace(/@import\b[^;]*/gi, '')
+    .replace(/expression\s*\(/gi, '')
+    .replace(/javascript\s*:/gi, '')
+    .replace(/url\s*\(\s*(https?:)?\/\//gi, 'url(invalid-')
+    .replace(/</g, '')
+    .replace(/>/g, '');
 
   return (
     <div className="shared-view-container bg-white">

@@ -40,10 +40,14 @@ Browser
   Chrome Print API  →  PDF download (no server round-trip)
 
 Sharing (optional)
-  POST /shared  →  Rust (Axum) + Redis
+  POST /share  →  Rust (Axum 0.7) + Redis
                     12-char CSPRNG ID, zstd, 7-day TTL
                     per-IP rate limit
-                    GET /shared/:id  →  Browser decodes + renders
+                    GET /share/:id  →  Browser decodes + renders
+
+  Rust server exposes: /health, /share (POST), /share/:id (GET)
+  Behind Caddy: accessible as /api/health, /api/share, /api/share/:id
+                (Caddy strips the /api prefix before forwarding)
 ```
 
 ---
@@ -66,7 +70,7 @@ Sharing (optional)
 | Markdown render | markdown-it, KaTeX, Mermaid.js, DOMPurify |
 | Spellcheck | harper.js (WASM worker, runs fully in-browser) |
 | PDF export | Chrome Print API (`window.print()`) |
-| Share backend | Rust (Axum 0.8), Redis 7 |
+| Share backend | Rust (Axum 0.7), Redis 7 |
 | Share storage | Redis (zstd-compressed, volatile-ttl, 256 MB cap) |
 | Deployment | AWS EC2 (Graviton), Caddy, Cloudflare Tunnels, GitHub Actions |
 
@@ -87,11 +91,8 @@ docker compose up -d redis
 
 # Backend
 cd backend && cargo run         # starts on :8000
-cd backend && cargo test        # 25/25 tests
-
-# Frontend
-cd frontend && npm run dev      # starts on :5173
-cd frontend && npm test         # 94/94 checks
+cd backend && cargo test        # unit + integration tests
+cd frontend && npm test         # 100+ checks
 ```
 
 For production EC2 setup, see [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md).

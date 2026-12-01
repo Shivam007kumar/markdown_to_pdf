@@ -27,7 +27,7 @@ const md = markdownIt({ breaks: true, linkify: true, html: true });
 // ---------------------------------------------------------------------------
 const SUPPORTED_OFFLINE_LANGS = ['plantuml', 'd2', 'graphviz', 'excalidraw', 'structurizr'];
 
-function extractMermaid(text) {
+function extractMermaid(text, nonce) {
   const diagrams = []; // { src: string }
   let count = 0;
 
@@ -39,7 +39,7 @@ function extractMermaid(text) {
     const idx = diagrams.length;
     diagrams.push({ src: src.trim() });
     count++;
-    return `@@MERMAID_${idx}@@`;
+    return `@@MD2PDF_${nonce}_MERMAID_${idx}@@`;
   });
 
   return { result, diagrams };
@@ -73,28 +73,28 @@ function handleOfflineDiagrams(text) {
 // Step A2: Mask remaining fenced code blocks and inline code spans
 //          (protects $VAR, $PATH, currency in code from math extraction)
 // ---------------------------------------------------------------------------
-function maskCodeBlocks(text) {
+function maskCodeBlocks(text, nonce) {
   const store = [];
 
   // Fenced code blocks (``` or ~~~, with optional language tag)
   let result = text.replace(/^(`{3,}|~{3,})([ \t]*[^\n]*)?\n([\s\S]*?)\n?\1[ \t]*$/gm, (match) => {
     const idx = store.length;
     store.push(match);
-    return `@@CODE_${idx}@@`;
+    return `@@MD2PDF_${nonce}_CODE_${idx}@@`;
   });
 
   // Multi-backtick inline code spans (e.g. `` `code with backtick` ``)
   result = result.replace(/(`{2,})([^`][\s\S]*?[^`])\1/g, (match) => {
     const idx = store.length;
     store.push(match);
-    return `@@CODE_${idx}@@`;
+    return `@@MD2PDF_${nonce}_CODE_${idx}@@`;
   });
 
   // Single backtick inline code
   result = result.replace(/`([^`\n]+)`/g, (match) => {
     const idx = store.length;
     store.push(match);
-    return `@@CODE_${idx}@@`;
+    return `@@MD2PDF_${nonce}_CODE_${idx}@@`;
   });
 
   return { result, store };
@@ -139,7 +139,7 @@ function looksLikeMath(content) {
  * "$2 \cdot L ... $" will NOT be pre-replaced because there's a closing $ later.
  * "$5, " WILL be pre-replaced because there's no closing $ on the same line.
  */
-function extractCurrency(text) {
+function extractCurrency(text, nonce) {
   const currStore = [];
 
   // Split into lines. On each line, scan for $<digits>[,.digits]* patterns.
@@ -166,7 +166,7 @@ function extractCurrency(text) {
       // Safe to replace as currency
       const idx = currStore.length;
       currStore.push(match);
-      return `@@CURR_${idx}@@`;
+      return `@@MD2PDF_${nonce}_CURR_${idx}@@`;
     });
   });
 
@@ -269,13 +269,13 @@ function extractInlineDollarMath(text, store) {
   return result;
 }
 
-function extractMath(text) {
+function extractMath(text, nonce) {
   const exprs = []; // { latex: string, display: boolean }
 
   const store = (latex, display) => {
     const idx = exprs.length;
     exprs.push({ latex, display });
-    return `@@MATH_${idx}@@`;
+    return `@@MD2PDF_${nonce}_MATH_${idx}@@`;
   };
 
   let result = text;
@@ -315,27 +315,35 @@ function extractMath(text) {
 export async function renderDocument(markdownText) {
   if (!markdownText) return '';
 
+  // Per-render random nonce prevents user-literal text like @@MATH_0@@ from
+  // colliding with our internal placeholder tokens, and prevents crashes when
+  // a substitution index is out of bounds (the ?? match guard returns the
+  // original token instead of throwing).
+  const nonce = Math.random().toString(36).slice(2, 10);
+
   // A3: Extract mermaid blocks first (before generic code masking would swallow them)
-  const { result: noMermaid, diagrams: mermaidDiagrams } = extractMermaid(markdownText);
+  const { result: noMermaid, diagrams: mermaidDiagrams } = extractMermaid(markdownText, nonce);
 
   // A4: Offline diagram fallbacks (before code masking as well)
   const withOfflineDiagrams = handleOfflineDiagrams(noMermaid);
 
   // A2: Mask remaining code blocks (protects $ in code from math extraction)
-  const { result: maskedCode, store: codeStore } = maskCodeBlocks(withOfflineDiagrams);
+  const { result: maskedCode, store: codeStore } = maskCodeBlocks(withOfflineDiagrams, nonce);
 
   // A4b: Pre-replace currency amounts ($5, $10.50, $1,000) with @@CURR_N@@ tokens
   //      so the math scanner never sees them and can't mistake them for math.
-  const { result: noCurrency, currStore } = extractCurrency(maskedCode);
+  const { result: noCurrency, currStore } = extractCurrency(maskedCode, nonce);
 
   // A5: Extract math expressions
-  const { result: noMath, exprs: mathExprs } = extractMath(noCurrency);
+  const { result: noMath, exprs: mathExprs } = extractMath(noCurrency, nonce);
 
   // Restore code placeholders — let markdown-it render them naturally
   let textForMd = noMath;
-  textForMd = textForMd.replace(/@@CODE_(\d+)@@/g, (_, idx) => codeStore[+idx]);
+  const codePlaceholderRe = new RegExp(`@@MD2PDF_${nonce}_CODE_(\\d+)@@`, 'g');
+  textForMd = textForMd.replace(codePlaceholderRe, (match, idx) => codeStore[+idx] ?? match);
   // Restore currency placeholders as plain text
-  textForMd = textForMd.replace(/@@CURR_(\d+)@@/g, (_, idx) => currStore[+idx]);
+  const currPlaceholderRe = new RegExp(`@@MD2PDF_${nonce}_CURR_(\\d+)@@`, 'g');
+  textForMd = textForMd.replace(currPlaceholderRe, (match, idx) => currStore[+idx] ?? match);
 
   // A6: markdown-it render
   let rawHtml = md.render(textForMd);
@@ -359,8 +367,11 @@ export async function renderDocument(markdownText) {
   }
 
   // A8: KaTeX substitution (after DOMPurify so KaTeX HTML is never stripped)
-  sanitized = sanitized.replace(/@@MATH_(\d+)@@/g, (_, idx) => {
-    const { latex, display } = mathExprs[+idx];
+  const mathPlaceholderRe = new RegExp(`@@MD2PDF_${nonce}_MATH_(\\d+)@@`, 'g');
+  sanitized = sanitized.replace(mathPlaceholderRe, (match, idx) => {
+    const expr = mathExprs[+idx];
+    if (!expr) return match; // guard: out-of-bounds index returns original token
+    const { latex, display } = expr;
     let rendered;
     try {
       rendered = katex.renderToString(latex, { displayMode: display, throwOnError: true });
@@ -376,8 +387,11 @@ export async function renderDocument(markdownText) {
   });
 
   // A9: Mermaid container injection (async rendering happens in renderMermaidDiagrams)
-  sanitized = sanitized.replace(/@@MERMAID_(\d+)@@/g, (_, idx) => {
-    const escapedSrc = mermaidDiagrams[+idx].src
+  const mermaidPlaceholderRe = new RegExp(`@@MD2PDF_${nonce}_MERMAID_(\\d+)@@`, 'g');
+  sanitized = sanitized.replace(mermaidPlaceholderRe, (match, idx) => {
+    const diagram = mermaidDiagrams[+idx];
+    if (!diagram) return match; // guard: out-of-bounds index returns original token
+    const escapedSrc = diagram.src
       .replace(/&/g, '&amp;')
       .replace(/"/g, '&quot;');
     return `<div class="mermaid-container" data-mermaid-index="${idx}" data-mermaid-src="${escapedSrc}"></div>`;

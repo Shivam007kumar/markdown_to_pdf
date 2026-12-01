@@ -279,6 +279,32 @@ console.log('\n--- Check: Fixture 11 --- placeholder collision regression ---');
 }
 
 // ---------------------------------------------------------------------------
+// Placeholder collision regression test (Finding 2)
+// ---------------------------------------------------------------------------
+console.log('\n--- Check: Literal @@MATH_0@@ / @@MERMAID_0@@ / @@CODE_0@@ in source ---');
+{
+  // These are literal user-typed strings that look like old-style placeholder tokens.
+  // With the nonce-prefixed system they must NEVER collide with internal tokens,
+  // so they pass through as plain text (possibly HTML-escaped) without throwing.
+  const collisionMd = "Here is @@MATH_0@@ and @@MERMAID_0@@ and @@CODE_0@@ in the text";
+  let collisionHtml;
+  let threw = false;
+  try {
+    collisionHtml = await renderDocument(collisionMd);
+  } catch (err) {
+    threw = true;
+    collisionHtml = '';
+  }
+  assert(!threw, 'Literal @@MATH_0@@ / @@MERMAID_0@@ / @@CODE_0@@ does not throw');
+  assert(typeof collisionHtml === 'string' && collisionHtml.length > 0, 'Collision input renders to non-empty string');
+  // The literal text should appear in the output (possibly HTML-escaped but no substitution error)
+  assert(
+    collisionHtml.includes('MATH_0') || collisionHtml.includes('@@MATH_0@@'),
+    'Literal @@MATH_0@@ text appears in output (not silently dropped)'
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
 console.log(`\n${'='.repeat(50)}`);

@@ -47,7 +47,7 @@ impl Config {
             max_body_bytes: std::env::var("MAX_BODY_BYTES")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(524_288),
+                .unwrap_or(1_048_576),
             rate_limit_per_min: std::env::var("RATE_LIMIT_PER_MIN")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -146,41 +146,48 @@ fn strip_javascript_uri(s: &str) -> String {
 }
 
 /// Sanitize CSS: block dangerous patterns while leaving safe CSS intact.
-/// Blocks: @import, expression(, javascript:, url(http...), url(//)
+/// Blocks: @import, expression(, javascript:, url(http...), url(//), and all < > characters
+/// (the < > stripping prevents HTML tag breakout from <style> blocks).
 fn sanitize_css(raw: &str) -> String {
     let s = strip_control_chars(raw);
     let lower = s.to_lowercase();
 
-    // If none of the dangerous patterns are present, return as-is
-    if !lower.contains("@import")
-        && !lower.contains("expression(")
-        && !lower.contains("javascript:")
-        && !lower.contains("url(http")
-        && !lower.contains("url(//")
-        && !lower.contains("url('http")
-        && !lower.contains("url(\"http")
-        && !lower.contains("url('//")
-        && !lower.contains("url(\"//")
-    {
-        return s;
-    }
+    // If none of the dangerous patterns are present, still apply the final
+    // < > strip as defense-in-depth, then return.
+    let needs_line_filter = lower.contains("@import")
+        || lower.contains("expression(")
+        || lower.contains("javascript:")
+        || lower.contains("url(http")
+        || lower.contains("url(//")
+        || lower.contains("url('http")
+        || lower.contains("url(\"http")
+        || lower.contains("url('//")
+        || lower.contains("url(\"//");
 
-    // Process line by line, stripping lines/blocks with dangerous content
-    let lines: Vec<&str> = s.lines().collect();
-    let mut result = Vec::with_capacity(lines.len());
-    for line in lines {
-        let ll = line.to_lowercase();
-        if ll.contains("@import")
-            || ll.contains("expression(")
-            || ll.contains("javascript:")
-            || is_external_url_in_css(&ll)
-        {
-            // Drop this line entirely
-            continue;
+    let filtered = if needs_line_filter {
+        // Process line by line, stripping lines/blocks with dangerous content
+        let lines: Vec<&str> = s.lines().collect();
+        let mut result = Vec::with_capacity(lines.len());
+        for line in lines {
+            let ll = line.to_lowercase();
+            if ll.contains("@import")
+                || ll.contains("expression(")
+                || ll.contains("javascript:")
+                || is_external_url_in_css(&ll)
+            {
+                // Drop this line entirely
+                continue;
+            }
+            result.push(line);
         }
-        result.push(line);
-    }
-    result.join("\n")
+        result.join("\n")
+    } else {
+        s
+    };
+
+    // Final defense-in-depth pass: strip ALL < and > characters so an attacker
+    // cannot break out of the enclosing <style> block with </style><script>…
+    filtered.chars().filter(|&c| c != '<' && c != '>').collect()
 }
 
 fn is_external_url_in_css(lower_line: &str) -> bool {
@@ -252,31 +259,45 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error + Se
 // IP extraction
 // ---------------------------------------------------------------------------
 
-fn extract_client_ip(headers: &HeaderMap, peer_addr: Option<&str>) -> String {
-    // CF-Connecting-IP first
-    if let Some(ip) = headers
-        .get("CF-Connecting-IP")
-        .and_then(|v| v.to_str().ok())
-    {
-        let ip = ip.trim();
-        if !ip.is_empty() {
-            return ip.to_string();
+fn extract_client_ip(headers: &HeaderMap, peer_addr: SocketAddr) -> String {
+    use std::net::IpAddr;
+
+    // Only trust proxy headers when the direct TCP peer is loopback
+    // (i.e., the connection arrives through a local reverse proxy).
+    // A non-loopback direct peer could inject these headers to spoof their IP
+    // and bypass rate limiting.
+    if peer_addr.ip().is_loopback() {
+        // Trust CF-Connecting-IP first (Cloudflare)
+        if let Some(ip_str) = headers
+            .get("CF-Connecting-IP")
+            .and_then(|v| v.to_str().ok())
+        {
+            let trimmed = ip_str.trim();
+            if !trimmed.is_empty() {
+                // Validate it parses as an IP address before trusting it
+                if let Ok(_ip) = trimmed.parse::<IpAddr>() {
+                    return trimmed.to_string();
+                }
+            }
         }
-    }
-    // X-Forwarded-For: take the first value
-    if let Some(xff) = headers
-        .get("X-Forwarded-For")
-        .and_then(|v| v.to_str().ok())
-    {
-        if let Some(first) = xff.split(',').next() {
-            let ip = first.trim();
-            if !ip.is_empty() {
-                return ip.to_string();
+        // Fall back to X-Forwarded-For (take the first entry)
+        if let Some(xff) = headers
+            .get("X-Forwarded-For")
+            .and_then(|v| v.to_str().ok())
+        {
+            if let Some(first) = xff.split(',').next() {
+                let trimmed = first.trim();
+                if !trimmed.is_empty() {
+                    if let Ok(_ip) = trimmed.parse::<IpAddr>() {
+                        return trimmed.to_string();
+                    }
+                }
             }
         }
     }
-    // Fall back to peer socket address
-    peer_addr.unwrap_or("unknown").to_string()
+
+    // For non-loopback direct connections, always use the actual peer IP
+    peer_addr.ip().to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -412,8 +433,7 @@ async fn share_post_handler(
     let custom_css = sanitize_css(&req.custom_css);
 
     // --- Rate limiting ---
-    let peer_ip = peer.ip().to_string();
-    let client_ip = extract_client_ip(&headers, Some(&peer_ip));
+    let client_ip = extract_client_ip(&headers, peer);
     let rate_key = format!("rate:{}:{}", client_ip, current_minute());
     let mut conn = state.redis.clone();
 
@@ -873,13 +893,80 @@ mod tests {
     }
 
 
+    #[test]
+    fn test_css_strips_angle_brackets_xss() {
+        // Finding 1a: </style> breakout must be stripped
+        let css = "body { color: red } </style>\n<img src=x onerror=alert(1)>";
+        let result = sanitize_css(css);
+        assert!(!result.contains("</style"), "sanitize_css must remove </style breakout");
+        assert!(!result.contains("<img"), "sanitize_css must remove <img tag");
+        assert!(!result.contains('<'), "sanitize_css must strip all < characters");
+        assert!(!result.contains('>'), "sanitize_css must strip all > characters");
+    }
+
+    #[test]
+    fn test_css_strips_lt_gt_even_without_other_dangerous_patterns() {
+        // < and > must be stripped even when no @import/expression/etc. present
+        let css = "body { color: red } </style><script>alert(1)</script><style>";
+        let result = sanitize_css(css);
+        assert!(!result.contains('<'), "sanitize_css strips < even without @import");
+        assert!(!result.contains('>'), "sanitize_css strips > even without @import");
+        assert!(result.contains("body { color: red }"), "Safe CSS preserved after < > strip");
+    }
+
+    // --- Unit: extract_client_ip (Finding 6) ---
+
+    #[test]
+    fn test_extract_client_ip_non_loopback_cannot_spoof() {
+        use std::net::IpAddr;
+        let mut headers = HeaderMap::new();
+        headers.insert("CF-Connecting-IP", "1.2.3.4".parse().unwrap());
+        headers.insert("X-Forwarded-For", "5.6.7.8".parse().unwrap());
+
+        // Non-loopback peer: proxy headers must be ignored
+        let peer: SocketAddr = "203.0.113.1:12345".parse().unwrap();
+        let ip = extract_client_ip(&headers, peer);
+        assert_eq!(ip, "203.0.113.1", "Non-loopback peer must not use proxy headers");
+    }
+
+    #[test]
+    fn test_extract_client_ip_loopback_trusts_cf_header() {
+        use std::net::IpAddr;
+        let mut headers = HeaderMap::new();
+        headers.insert("CF-Connecting-IP", "1.2.3.4".parse().unwrap());
+
+        // Loopback peer (local proxy): trust CF header
+        let peer: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+        let ip = extract_client_ip(&headers, peer);
+        assert_eq!(ip, "1.2.3.4", "Loopback peer should trust CF-Connecting-IP");
+    }
+
+    #[test]
+    fn test_extract_client_ip_loopback_fallback_to_xff() {
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Forwarded-For", "9.10.11.12, 1.1.1.1".parse().unwrap());
+
+        // Loopback peer with no CF header: should use first XFF entry
+        let peer: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+        let ip = extract_client_ip(&headers, peer);
+        assert_eq!(ip, "9.10.11.12", "Loopback peer should use first X-Forwarded-For entry");
+    }
+
+    #[test]
+    fn test_extract_client_ip_loopback_no_headers_uses_peer() {
+        let headers = HeaderMap::new();
+        let peer: SocketAddr = "127.0.0.1:12345".parse().unwrap();
+        let ip = extract_client_ip(&headers, peer);
+        assert_eq!(ip, "127.0.0.1", "Loopback peer with no proxy headers returns peer IP");
+    }
+
     async fn make_test_state() -> Option<AppState> {
         let config = Arc::new(Config {
             host: "127.0.0.1".to_string(),
             port: 8000,
             redis_url: "redis://127.0.0.1:6379".to_string(),
             share_ttl_seconds: 300,
-            max_body_bytes: 524_288,
+            max_body_bytes: 1_048_576,
             rate_limit_per_min: 5,
         });
 

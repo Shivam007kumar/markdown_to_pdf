@@ -6,6 +6,8 @@ services:
     ports:
       - "127.0.0.1:6379:6379"
     command: redis-server --maxmemory 256mb --maxmemory-policy volatile-ttl --appendonly yes
+    volumes:
+      - redis_data:/data
     restart: unless-stopped
 
   backend:
@@ -13,7 +15,15 @@ services:
     depends_on:
       - redis
     env_file:
-      - ./backend/.env
+      path: ./backend/.env
+      required: false
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000
+      - REDIS_URL=redis://redis:6379
     ports:
       - "127.0.0.1:8000:8000"
     restart: unless-stopped
+
+volumes:
+  redis_data:

@@ -57,6 +57,19 @@ function ShareButton({ title, markdown, customCss }) {
         return;
       }
 
+      if (res.status === 413) {
+        setStatus('error');
+        setErrorMsg('Document exceeds the maximum share size. Try reducing the content.');
+        return;
+      }
+
+      if (res.status === 400) {
+        const data = await res.json().catch(() => ({}));
+        setStatus('error');
+        setErrorMsg(data.error || 'Invalid request. Please check your content and try again.');
+        return;
+      }
+
       if (res.status === 201) {
         const data = await res.json();
         const url = `${window.location.origin}/shared/${data.id}`;
