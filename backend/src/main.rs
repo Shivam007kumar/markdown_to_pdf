@@ -918,7 +918,6 @@ mod tests {
 
     #[test]
     fn test_extract_client_ip_non_loopback_cannot_spoof() {
-        use std::net::IpAddr;
         let mut headers = HeaderMap::new();
         headers.insert("CF-Connecting-IP", "1.2.3.4".parse().unwrap());
         headers.insert("X-Forwarded-For", "5.6.7.8".parse().unwrap());
@@ -931,7 +930,6 @@ mod tests {
 
     #[test]
     fn test_extract_client_ip_loopback_trusts_cf_header() {
-        use std::net::IpAddr;
         let mut headers = HeaderMap::new();
         headers.insert("CF-Connecting-IP", "1.2.3.4".parse().unwrap());
 
@@ -1036,6 +1034,7 @@ mod tests {
             .method("POST")
             .uri("/share")
             .header("content-type", "application/json")
+            .header("CF-Connecting-IP", "203.0.113.11")
             .body(Body::from(serde_json::to_vec(&body).unwrap()))
             .unwrap();
 
@@ -1054,6 +1053,7 @@ mod tests {
         let req = Request::builder()
             .method("GET")
             .uri(format!("/share/{}", id))
+            .header("CF-Connecting-IP", "203.0.113.11")
             .body(Body::empty())
             .unwrap();
 
