@@ -58,7 +58,7 @@ Sharing (optional)
 |---|---|---|
 | 67 KB ChatGPT paste — render time | 111.53 s | 152.5 ms |
 | External runtime dependencies | 5 (mermaid.ink, kroki.io, Google Fonts, jsDelivr, AWS S3) | 0 |
-| Backend idle RAM (EC2 t4g.small) | 813 MB (Python + WeasyPrint × 3 workers) | ~4.5 MB static Rust binary + 256 MB Redis cap |
+| Backend idle RAM | 813 MB (Python + WeasyPrint × 3 workers) | ~4.5 MB static Rust binary + 256 MB Redis cap |
 
 ---
 
@@ -72,7 +72,7 @@ Sharing (optional)
 | PDF export | Chrome Print API (`window.print()`) |
 | Share backend | Rust (Axum 0.7), Redis 7 |
 | Share storage | Redis (zstd-compressed, volatile-ttl, 256 MB cap) |
-| Deployment | AWS EC2 (Graviton), Caddy, Cloudflare Tunnels, GitHub Actions |
+| Deployment | Oracle Always Free VPS (x86_64), Caddy, Cloudflare Tunnels, GitHub Actions |
 
 ---
 
@@ -95,7 +95,7 @@ cd backend && cargo test        # unit + integration tests
 cd frontend && npm test         # 100+ checks
 ```
 
-For production EC2 setup, see [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md).
+For production VPS setup, see [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md).
 
 ---
 

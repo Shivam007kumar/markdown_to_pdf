@@ -1,18 +1,31 @@
 name: Manual Health Check
 
+# Secrets required:
+#   DEPLOY_HOST      — VPS IP or hostname
+#   DEPLOY_USER      — SSH username (defaults to "ubuntu" if not set)
+#   DEPLOY_SSH_KEY   — Private SSH key (ED25519 or RSA, no passphrase)
+
 on:
   workflow_dispatch:
 
 jobs:
   run-health-check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-    - name: SSH into EC2 and run health check
-      uses: appleboy/ssh-action@master
-      with:
-        host: ${{ secrets.EC2_HOST }}
-        username: ubuntu
-        key: ${{ secrets.EC2_SSH_KEY }}
-        script: |
-          cd /home/ubuntu/markdown_to_pdf/backend
-          python3 health_check.py --weekly
+      - name: Set up SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "${{ secrets.DEPLOY_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Set deploy user
+        run: |
+          USER="${{ secrets.DEPLOY_USER }}"
+          echo "DEPLOY_USER=${USER:-ubuntu}" >> $GITHUB_ENV
+
+      - name: SSH into VPS and run health check
+        run: |
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no \
+            $DEPLOY_USER@${{ secrets.DEPLOY_HOST }} \
+            "python3 ~/markdown_to_pdf/backend/health_check.py --weekly"

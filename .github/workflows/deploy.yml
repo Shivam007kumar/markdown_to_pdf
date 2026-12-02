@@ -1,12 +1,18 @@
-name: Deploy to EC2
+name: Deploy to VPS
+
+# Secrets required:
+#   DEPLOY_HOST      — VPS IP or hostname
+#   DEPLOY_USER      — SSH username (defaults to "ubuntu" if not set)
+#   DEPLOY_SSH_KEY   — Private SSH key (ED25519 or RSA, no passphrase)
 
 on:
   push:
     branches: [ "main" ]
+  workflow_dispatch:
 
 jobs:
   verify-and-build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       redis:
         image: redis:7-alpine
@@ -23,16 +29,33 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '20'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+
       - name: Frontend — install, test, build
+        working-directory: frontend
         run: |
-          cd frontend
           npm ci
           npm test
           npm run build
+
+      - name: Backend — test, clippy, build
+        working-directory: backend
+        run: |
+          cargo test
+          cargo clippy --all-targets -- -D warnings
+          cargo build --release
 
       - name: Upload frontend dist artifact
         uses: actions/upload-artifact@v4
@@ -41,19 +64,22 @@ jobs:
           path: frontend/dist/
           retention-days: 1
 
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Upload backend binary artifact
+        uses: actions/upload-artifact@v4
         with:
-          components: clippy
+          name: backend-binary
+          path: backend/target/release/server
+          retention-days: 1
 
-      - name: Backend — test and clippy
-        run: |
-          cd backend
-          cargo test
-          cargo clippy -- -D warnings
+      - name: Upload health check script artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: health-check-script
+          path: backend/health_check.py
+          retention-days: 1
 
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: verify-and-build
     steps:
       - name: Download frontend dist artifact
@@ -62,34 +88,61 @@ jobs:
           name: frontend-dist
           path: frontend-dist/
 
-      - name: Sync frontend dist to EC2
-        uses: appleboy/scp-action@v0.1.7
+      - name: Download backend binary artifact
+        uses: actions/download-artifact@v4
         with:
-          host: ${{secrets.EC2_HOST}}
-          username: ubuntu
-          key: ${{secrets.EC2_SSH_KEY}}
-          source: "frontend-dist/"
-          target: "/home/ubuntu/markdown_to_pdf/frontend/dist/"
-          strip_components: 1
+          name: backend-binary
+          path: backend-binary/
 
-      - name: Deploy backend and restart services
-        uses: appleboy/ssh-action@master
+      - name: Download health check script artifact
+        uses: actions/download-artifact@v4
         with:
-          host: ${{secrets.EC2_HOST}}
-          username: ubuntu
-          key: ${{secrets.EC2_SSH_KEY}}
-          script: |
-            set -e
-            cd /home/ubuntu/markdown_to_pdf
-            git fetch origin main
-            git reset --hard origin/main
+          name: health-check-script
+          path: health-check-script/
 
-            # Build backend on EC2 (Rust compile needs ~1 GB; swap file must be active)
-            # Non-interactive SSH does not source ~/.cargo/env, so set PATH explicitly
-            export PATH="$HOME/.cargo/bin:$PATH"
-            cd backend
-            cargo build --release
+      - name: Set up SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "${{ secrets.DEPLOY_HOST }}" >> ~/.ssh/known_hosts
 
-            # Restart services only after a successful build
-            sudo systemctl restart md2pdf-api
-            sudo systemctl restart caddy
+      - name: Set deploy user
+        run: |
+          USER="${{ secrets.DEPLOY_USER }}"
+          echo "DEPLOY_USER=${USER:-ubuntu}" >> $GITHUB_ENV
+
+      - name: Upload frontend to VPS
+        run: |
+          rsync -az --delete -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no" \
+            frontend-dist/ $DEPLOY_USER@${{ secrets.DEPLOY_HOST }}:/var/www/md2pdf/
+
+      - name: Upload backend binary to VPS (.new path to avoid ETXTBSY)
+        run: |
+          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no \
+            backend-binary/server \
+            $DEPLOY_USER@${{ secrets.DEPLOY_HOST }}:/home/$DEPLOY_USER/markdown_to_pdf/backend/target/release/server.new
+
+      - name: Upload health check script to VPS
+        run: |
+          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no \
+            health-check-script/health_check.py \
+            $DEPLOY_USER@${{ secrets.DEPLOY_HOST }}:/home/$DEPLOY_USER/markdown_to_pdf/backend/health_check.py
+
+      - name: Atomically replace binary and restart services
+        run: |
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no \
+            $DEPLOY_USER@${{ secrets.DEPLOY_HOST }} << 'EOF'
+          set -e
+          # Atomically replace binary (never overwrite running binary directly)
+          chmod +x ~/markdown_to_pdf/backend/target/release/server.new
+          mv -f ~/markdown_to_pdf/backend/target/release/server.new \
+                ~/markdown_to_pdf/backend/target/release/server
+          # Restart services
+          sudo systemctl restart md2pdf-api
+          sudo systemctl restart caddy
+          # Verify services came back up
+          sleep 3
+          sudo systemctl is-active md2pdf-api
+          sudo systemctl is-active caddy
+          EOF

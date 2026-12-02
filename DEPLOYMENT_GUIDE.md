@@ -1,6 +1,6 @@
-# Markdown-to-PDF v2: EC2 Deployment Guide
+# Markdown-to-PDF v2: Deployment Guide
 
-This guide covers the full lifecycle of deploying the v2 application to AWS using a single-box architecture.
+This guide covers the full lifecycle of deploying the v2 application to an Oracle Always Free VPS using a single-box architecture.
 
 ---
 
@@ -8,36 +8,36 @@ This guide covers the full lifecycle of deploying the v2 application to AWS usin
 
 | Component | Technology |
 |-----------|-----------|
-| Server | AWS EC2 `t4g.small` ARM64 (2 GB RAM) |
+| Server | Oracle Always Free `VM.Standard.E2.1.Micro` (x86_64, 1 GB RAM) |
+| OS | Ubuntu 24.04 LTS |
 | Backend | Rust / Axum (`/health`, `POST /share`, `GET /share/{id}`) |
 | Share storage | Redis 7 (in-memory, 7-day TTL, zstd-compressed) |
-| Frontend | Static HTML/JS (client-side rendering, no Node on EC2) |
+| Frontend | Static HTML/JS (pre-built on CI runner, served by Caddy) |
 | Web server | Caddy |
 | Ingress / SSL | Cloudflare Tunnel |
-| CI/CD | GitHub Actions (two-job: verify-and-build on runner → deploy to EC2) |
+| CI/CD | GitHub Actions (two-job: verify-and-build on runner → deploy to VPS) |
 
-The frontend is built on the GitHub Actions runner and pushed to EC2 as a pre-built artifact. The backend is compiled on EC2 with the 2 GB swap file active.
+The frontend and backend binary are both built on the GitHub Actions runner (ubuntu-24.04, x86_64) and pushed to the VPS as pre-built artifacts. No compilation happens on the VPS.
 
 ---
 
-## Phase 1 — Provisioning the EC2 Instance
+## Phase 1 — Provisioning the Oracle Instance
 
-1. Log in to the **AWS Console** and navigate to **EC2 > Instances > Launch instances**.
+1. Log in to the **Oracle Cloud Console** and navigate to **Compute > Instances > Create Instance**.
 2. **Name:** `markdown-to-pdf-prod`
-3. **AMI:** Ubuntu Server 24.04 LTS — change architecture to **64-bit (Arm)**.
-4. **Instance type:** `t4g.small` (2 GB RAM, 2 vCPU).
-5. **Key pair:** Create `md2pdf-key.pem` and download it.
-6. **Network settings:** Allow **SSH (port 22)** only. Cloudflare Tunnel handles HTTP/HTTPS without open web ports.
-7. **Storage:** 10 GB `gp3`.
-8. Click **Launch Instance**.
+3. **Image:** Canonical Ubuntu 24.04 LTS (x86_64)
+4. **Shape:** `VM.Standard.E2.1.Micro` (Always Free, 1 GB RAM, 1 vCPU)
+5. **SSH keys:** Upload or paste your public key.
+6. **Networking:** Use the default VCN, or create one. Add an **Ingress Rule** in the Security List for TCP port 80 and TCP port 443 (Oracle Security Lists handle the firewall at the cloud level — `ufw` is not required on the instance).
+7. Click **Create**.
 
 ---
 
-## Phase 2 — Server Preparation
+## Phase 2 — Server Setup
 
 SSH into the instance:
 ```bash
-ssh -i /path/to/md2pdf-key.pem ubuntu@YOUR_EC2_PUBLIC_IP
+ssh ubuntu@YOUR_VPS_IP
 ```
 
 ### 2a. Update packages
@@ -45,9 +45,9 @@ ssh -i /path/to/md2pdf-key.pem ubuntu@YOUR_EC2_PUBLIC_IP
 sudo apt update && sudo apt upgrade -y
 ```
 
-### 2b. Create a 2 GB swap file (required for Rust compilation on t4g.small)
+### 2b. Create a 2 GB swap file
 
-The Rust linker needs roughly 1–1.5 GB of memory. Without swap the build OOMs on a 2 GB instance.
+The 1 GB VPS needs swap headroom for systemd, Redis, and the Rust binary under load.
 
 ```bash
 sudo fallocate -l 2G /swapfile
@@ -59,10 +59,10 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 
 ### 2c. Install system packages
 ```bash
-sudo apt install -y ca-certificates curl build-essential
+sudo apt install -y ca-certificates curl
 ```
 
-No Python, no Node, no WeasyPrint — the backend is a single Rust binary and the frontend is served as static files.
+No Python, no Node, no Rust toolchain — the backend is a pre-built binary and the frontend is served as static files.
 
 ### 2d. Install Caddy
 ```bash
@@ -91,34 +91,22 @@ Enable and start:
 sudo systemctl enable --now redis-server
 ```
 
-### 2f. Install Rust via rustup
-```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-source $HOME/.cargo/env
-```
-
 ---
 
-## Phase 3 — Application Setup
+## Phase 3 — Directory Structure
 
-### 3a. Clone the repository
 ```bash
-cd /home/ubuntu
-git clone https://github.com/YOUR_GITHUB_USERNAME/markdown_to_pdf.git
-cd markdown_to_pdf
+mkdir -p /home/ubuntu/markdown_to_pdf/backend/target/release
+mkdir -p /var/www/md2pdf
+sudo chown ubuntu:ubuntu /var/www/md2pdf
 ```
 
-### 3b. Build the release binary
-```bash
-cd backend
-cargo build --release
-```
+The CI/CD pipeline will populate these directories on first deploy.
 
-The release binary is at `backend/target/release/server`. First build takes 5–10 minutes; subsequent builds are faster thanks to incremental compilation.
-
-### 3c. Create `backend/.env`
+### 3a. Create `backend/.env`
 
 ```bash
+mkdir -p /home/ubuntu/markdown_to_pdf/backend
 nano /home/ubuntu/markdown_to_pdf/backend/.env
 ```
 
@@ -133,11 +121,11 @@ REDIS_URL=redis://127.0.0.1:6379
 # TTL for shared documents (seconds). 604800 = 7 days.
 SHARE_TTL_SECONDS=604800
 
-# Maximum request body size in bytes (512 KB default)
-MAX_BODY_BYTES=524288
+# Maximum request body size in bytes (1 MB default)
+MAX_BODY_BYTES=1048576
 
 # Rate limit: requests per minute per IP
-RATE_LIMIT_PER_MIN=20
+RATE_LIMIT_PER_MIN=30
 
 # Health-check alert email (Gmail with App Password)
 ALERT_EMAIL=your_gmail@gmail.com
@@ -168,16 +156,18 @@ EnvironmentFile=/home/ubuntu/markdown_to_pdf/backend/.env
 ExecStart=/home/ubuntu/markdown_to_pdf/backend/target/release/server
 Restart=always
 RestartSec=5
-MemoryMax=512M
+MemoryMax=384M
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-Enable and start:
+`MemoryMax=384M` protects the 1 GB VPS from OOM if the binary leaks memory.
+
+Enable and start (after first deploy uploads the binary):
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now md2pdf-api
+sudo systemctl enable md2pdf-api
 ```
 
 ---
@@ -197,13 +187,13 @@ Replace the entire file with:
     }
 
     handle /assets/* {
-        root * /home/ubuntu/markdown_to_pdf/frontend/dist
+        root * /var/www/md2pdf
         file_server
         header Cache-Control "public, max-age=31536000, immutable"
     }
 
     handle {
-        root * /home/ubuntu/markdown_to_pdf/frontend/dist
+        root * /var/www/md2pdf
         file_server
         header /index.html Cache-Control "no-cache"
         try_files {path} /index.html
@@ -230,30 +220,37 @@ sudo systemctl restart caddy
 sudo cloudflared service install eyJh...
 ```
 
-The app is now live on the internet with HTTPS, without opening any inbound ports on EC2.
+The app is now live on the internet with HTTPS, without opening any additional inbound ports.
 
 ---
 
 ## Phase 7 — CI/CD (GitHub Actions)
 
-The pipeline has two jobs:
+The pipeline has two jobs, both running on `ubuntu-24.04` (x86_64) so the compiled binary's glibc matches the Oracle VPS (Ubuntu 24.04, glibc 2.39).
 
 **Job 1 — `verify-and-build`** (runs on the GitHub Actions runner):
 - Installs frontend deps (`npm ci`), runs the full test suite (`npm test`), and builds the static frontend (`npm run build`).
-- Uploads `frontend/dist/` as an artifact (retained 1 day).
-- Runs `cargo test` and `cargo clippy -- -D warnings` for the backend.
-- Deployment is blocked if either step fails.
+- Runs `cargo test`, `cargo clippy --all-targets -- -D warnings`, and `cargo build --release` for the backend.
+- Uploads three artifacts: `frontend-dist`, `backend-binary` (the `server` binary), `health-check-script`.
+- Deployment is blocked if any step fails.
 
 **Job 2 — `deploy`** (runs after `verify-and-build` succeeds):
-- Downloads the `frontend/dist/` artifact and syncs it to EC2 via `scp`.
-- SSHes into EC2, `git fetch` + `git reset --hard origin/main`, then runs `cargo build --release` on EC2.
-- Restarts `md2pdf-api` and `caddy` only after the build succeeds.
+- Downloads all three artifacts.
+- Syncs `frontend-dist/` to `/var/www/md2pdf/` on the VPS via `rsync`.
+- Uploads `server` to `server.new` (never overwrites the running binary directly — prevents `ETXTBSY`).
+- Over SSH: `chmod +x server.new && mv -f server.new server`, then restarts `md2pdf-api` and `caddy`.
 
-**Why build frontend on the runner, not EC2?** Vite + Mermaid + harper.js WASM bundling consumes over 1 GB of memory. Building on the t4g.small would OOM even with swap.
+### GitHub Secrets
 
-Add these two secrets to your GitHub repository under **Settings > Secrets and variables > Actions**:
-- `EC2_HOST`: the EC2 public IP address.
-- `EC2_SSH_KEY`: the contents of your `.pem` private key file.
+Add these secrets under **Settings > Secrets and variables > Actions**:
+
+| Secret | Required | Description |
+|--------|----------|-------------|
+| `DEPLOY_HOST` | Yes | VPS IP address or hostname |
+| `DEPLOY_USER` | No | SSH username (defaults to `ubuntu` if not set) |
+| `DEPLOY_SSH_KEY` | Yes | Private SSH key contents (ED25519 or RSA, no passphrase) |
+
+> **Do not push until these secrets are configured in GitHub.**
 
 ---
 
@@ -265,7 +262,6 @@ The health check script (`backend/health_check.py`) runs nightly and optionally 
 
 ```bash
 sudo apt install -y python3-dotenv
-# or: pip3 install python-dotenv
 ```
 
 ### Environment variables
@@ -277,8 +273,6 @@ The script reads these from `backend/.env` (already set in Phase 3):
 | `ALERT_EMAIL` | Gmail address used as the sender |
 | `ALERT_EMAIL_PASSWORD` | Gmail App Password (not your account password) |
 | `ALERT_RECEIVER_EMAIL` | Address that receives alerts and weekly reports |
-
-> The script also falls back to the old variable names (`gmail_id`, `gmail_pw`, `alert_reciver_mail_id`) so existing `.env` files keep working without changes.
 
 ### Nightly health check service and timer
 
