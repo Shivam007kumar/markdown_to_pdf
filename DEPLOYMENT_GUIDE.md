@@ -97,8 +97,7 @@ sudo systemctl enable --now redis-server
 
 ```bash
 mkdir -p /home/ubuntu/markdown_to_pdf/backend/target/release
-mkdir -p /var/www/md2pdf
-sudo chown ubuntu:ubuntu /var/www/md2pdf
+mkdir -p /home/ubuntu/markdown_to_pdf/frontend/dist
 ```
 
 The CI/CD pipeline will populate these directories on first deploy.
@@ -187,13 +186,13 @@ Replace the entire file with:
     }
 
     handle /assets/* {
-        root * /var/www/md2pdf
+        root * /home/ubuntu/markdown_to_pdf/frontend/dist
         file_server
         header Cache-Control "public, max-age=31536000, immutable"
     }
 
     handle {
-        root * /var/www/md2pdf
+        root * /home/ubuntu/markdown_to_pdf/frontend/dist
         file_server
         header /index.html Cache-Control "no-cache"
         try_files {path} /index.html
@@ -236,7 +235,7 @@ The pipeline has two jobs, both running on `ubuntu-24.04` (x86_64) so the compil
 
 **Job 2 — `deploy`** (runs after `verify-and-build` succeeds):
 - Downloads all three artifacts.
-- Syncs `frontend-dist/` to `/var/www/md2pdf/` on the VPS via `rsync`.
+- Syncs `frontend-dist/` to `/home/ubuntu/markdown_to_pdf/frontend/dist/` on the VPS via `rsync`.
 - Uploads `server` to `server.new` (never overwrites the running binary directly — prevents `ETXTBSY`).
 - Over SSH: `chmod +x server.new && mv -f server.new server`, then restarts `md2pdf-api` and `caddy`.
 

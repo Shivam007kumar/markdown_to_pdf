@@ -115,7 +115,7 @@ jobs:
       - name: Upload frontend to VPS
         run: |
           rsync -az --delete -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no" \
-            frontend-dist/ $DEPLOY_USER@${{ secrets.DEPLOY_HOST }}:/var/www/md2pdf/
+            frontend-dist/ $DEPLOY_USER@${{ secrets.DEPLOY_HOST }}:/home/$DEPLOY_USER/markdown_to_pdf/frontend/dist/
 
       - name: Upload backend binary to VPS (.new path to avoid ETXTBSY)
         run: |
