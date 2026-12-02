@@ -72,7 +72,7 @@ Sharing (optional)
 | PDF export | Chrome Print API (`window.print()`) |
 | Share backend | Rust (Axum 0.7), Redis 7 |
 | Share storage | Redis (zstd-compressed, volatile-ttl, 256 MB cap) |
-| Deployment | Oracle Always Free VPS (x86_64), Caddy, Cloudflare Tunnels, GitHub Actions |
+| Deployment | Native systemd (Oracle Always Free VPS x86_64), Caddy, Cloudflare Tunnels, GitHub Actions |
 
 ---
 
@@ -113,6 +113,37 @@ For production VPS setup, see [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md).
 - Multi-doc workspace
 - CRDT collaboration via Yjs/yrs
 - Print templates (academic, resume, corporate)
+
+---
+
+## The Migration Story
+
+**December 2, 2026 — When AWS Credits Run Out**
+
+Woke up Wednesday morning to this:
+
+```
+AWS Free Tier Expired. Your resources will be terminated in 7 days.
+```
+
+As an indie dev (independent + Indian budget = creative constraints), I had three options:
+1. Pay AWS on-demand rates I can't afford
+2. Let the app die
+3. Find a way
+
+Spent half a day researching alternatives. Oracle Cloud's Always Free tier emerged: `VM.Standard.E2.1.Micro` (x86_64, 1 GB RAM, unlimited bandwidth, actually free forever — not a 12-month trial).
+
+The challenge: migrate a production Rust/Redis app + React frontend from AWS EC2 (t4g.small arm64) to Oracle (x86_64 Ubuntu 24.04 Minimal) with zero downtime and zero Docker overhead.
+
+**What we did:**
+- Rewrote CI/CD from scratch — `ubuntu-24.04` runner builds the x86_64 binary, GitHub Actions `rsync`s to Oracle VPS
+- Deployed native systemd services (`md2pdf-api`, `caddy`, `cloudflared tunnel`, `redis`)
+- Added `MemoryMax=384M` cgroup limits to protect the 1 GB VPS
+- Cloudflare Tunnel replaces AWS-specific networking
+
+**Result:** App is live at the same domain, faster cold-start (Rust binary vs Python workers), and $0/month infrastructure.
+
+If your AWS credits just expired and you're sweating — Oracle Always Free is real. This README documents the full setup.
 
 ---
 
