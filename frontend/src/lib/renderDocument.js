@@ -386,18 +386,18 @@ export async function renderDocument(markdownText) {
     return rendered;
   });
 
-  // A9: Mermaid container injection (async rendering happens in renderMermaidDiagrams)
+  // A9: Mermaid container injection — numeric index ONLY, no source in attributes.
+  // Storing Mermaid source in data-mermaid-src breaks when source contains " or >
+  // (e.g. subgraph Inputs["label"] or GHAW["...<br/>..."]) causing DOM attribute breakout.
+  // Instead we pass mermaidBlocks as a plain JS array alongside the HTML string.
   const mermaidPlaceholderRe = new RegExp(`@@MD2PDF_${nonce}_MERMAID_(\\d+)@@`, 'g');
   sanitized = sanitized.replace(mermaidPlaceholderRe, (match, idx) => {
-    const diagram = mermaidDiagrams[+idx];
-    if (!diagram) return match; // guard: out-of-bounds index returns original token
-    const escapedSrc = diagram.src
-      .replace(/&/g, '&amp;')
-      .replace(/"/g, '&quot;');
-    return `<div class="mermaid-container" data-mermaid-index="${idx}" data-mermaid-src="${escapedSrc}"></div>`;
+    if (!mermaidDiagrams[+idx]) return match; // guard: out-of-bounds
+    return `<div class="mermaid-container" data-mermaid-index="${idx}"></div>`;
   });
 
-  return sanitized;
+  const mermaidBlocks = mermaidDiagrams.map(d => d.src);
+  return { html: sanitized, mermaidBlocks };
 }
 
 // ---------------------------------------------------------------------------
@@ -429,24 +429,33 @@ let _mermaidCounter = 0;
  * @param {() => number} getRenderId - Returns the current (latest) render ID;
  *   used to discard SVG results from stale renders when markdown changes rapidly
  */
-export async function renderMermaidDiagrams(containerEl, renderId, getRenderId) {
+export async function renderMermaidDiagrams(containerEl, mermaidBlocks, renderId, getRenderId) {
   const containers = Array.from(containerEl.querySelectorAll('.mermaid-container'));
   if (!containers.length) return;
 
   // Lazy-load mermaid only when the doc actually has mermaid blocks
-  const mermaidModule = await import('mermaid');
-  const mermaid = mermaidModule.default;
+  let mermaid;
+  try {
+    const mermaidModule = await import('mermaid');
+    mermaid = mermaidModule.default;
+  } catch (err) {
+    for (const c of containers) {
+      c.innerHTML = '<div class="diagram-error">Mermaid failed to load: ' +
+        String(err.message).replace(/</g, '&lt;') + '</div>';
+    }
+    return;
+  }
 
   mermaid.initialize({
     startOnLoad: false,
-    securityLevel: 'strict',
-    suppressErrors: true,
+    securityLevel: 'loose',
+    suppressErrors: false,
     theme: 'default',
     flowchart: { padding: 16 },
   });
 
   // Wait for fonts to load so Mermaid measures text correctly
-  if (document.fonts?.ready) {
+  if (document.fonts) {
     await document.fonts.ready;
   }
 
@@ -454,13 +463,14 @@ export async function renderMermaidDiagrams(containerEl, renderId, getRenderId) 
     // Abort if a newer render has started
     if (getRenderId && getRenderId() !== renderId) return;
 
-    const rawSrc = container.getAttribute('data-mermaid-src') || '';
-    const diagramSrc = rawSrc
-      .replace(/&amp;/g, '&')
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>');
+    // Read source from mermaidBlocks array — NEVER from HTML attributes
+    // (attributes break when source contains " or > e.g. subgraph Inputs["label"])
+    const idx = parseInt(container.getAttribute('data-mermaid-index'), 10);
+    const diagramSrc = (mermaidBlocks && mermaidBlocks[idx]) ?? null;
+    if (diagramSrc === null) {
+      container.innerHTML = '<div class="diagram-error">Diagram source missing (index ' + idx + ')</div>';
+      continue;
+    }
 
     const uniqueId = `mermaid-diagram-${++_mermaidCounter}`;
 

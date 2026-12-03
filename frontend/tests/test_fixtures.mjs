@@ -86,15 +86,20 @@ console.log(`\nRunning fixture tests against ${fixtureFiles.length} files...\n`)
 // ---------------------------------------------------------------------------
 console.log('--- Check: All fixtures render without throwing ---');
 const renderedMap = {};
+const renderedMapFull = {};
 for (const file of fixtureFiles) {
   const src = readFixture(file);
   try {
-    const html = await renderDocument(src);
+    const result = await renderDocument(src);
+    // renderDocument now returns { html, mermaidBlocks }
+    const html = result.html ?? result; // backward-compat guard
     renderedMap[file] = html;
+    renderedMapFull[file] = result;
     assert(typeof html === 'string', `${file}: returns a string`);
   } catch (err) {
     assert(false, `${file}: no exception (got: ${err.message})`);
     renderedMap[file] = '';
+    renderedMapFull[file] = { html: '', mermaidBlocks: [] };
   }
 }
 
@@ -232,7 +237,8 @@ console.log('\n--- Check: Fixture 11 --- render timing ---');
 {
   const src = readFixture('11-large-chatgpt-paste-70kb.md');
   const start = performance.now();
-  const html = await renderDocument(src);
+  const result11 = await renderDocument(src);
+  const html = result11.html ?? result11;
   const elapsed = performance.now() - start;
   console.log(`  \u23F1  Fixture 11 render time: ${elapsed.toFixed(1)} ms`);
   assert(typeof html === 'string' && html.length > 0, 'Fixture 11 renders without error');
@@ -290,7 +296,8 @@ console.log('\n--- Check: Literal @@MATH_0@@ / @@MERMAID_0@@ / @@CODE_0@@ in sou
   let collisionHtml;
   let threw = false;
   try {
-    collisionHtml = await renderDocument(collisionMd);
+    const collisionResult = await renderDocument(collisionMd);
+    collisionHtml = collisionResult.html ?? collisionResult;
   } catch (err) {
     threw = true;
     collisionHtml = '';
@@ -302,6 +309,52 @@ console.log('\n--- Check: Literal @@MATH_0@@ / @@MERMAID_0@@ / @@CODE_0@@ in sou
     collisionHtml.includes('MATH_0') || collisionHtml.includes('@@MATH_0@@'),
     'Literal @@MATH_0@@ text appears in output (not silently dropped)'
   );
+}
+
+
+// ---------------------------------------------------------------------------
+// Fixture 12: Mermaid with quoted labels and HTML — attribute breakout regression
+// ---------------------------------------------------------------------------
+console.log('\n--- Check: Fixture 12 --- mermaid quotes/HTML labels no attribute breakout ---');
+{
+  const result = renderedMapFull['12-mermaid-quotes-and-html-labels.md'];
+  if (!result) {
+    // Fixture 12 may not be in the map if file count was 11 — run it explicitly
+    const src12 = readFixture('12-mermaid-quotes-and-html-labels.md');
+    const r12 = await renderDocument(src12);
+    const html12 = r12.html ?? r12;
+    const blocks12 = r12.mermaidBlocks ?? [];
+
+    // 3 clean containers, no source leaking into HTML
+    const containers12 = html12.match(/<div class="mermaid-container" data-mermaid-index="\d+"><\/div>/g) || [];
+    assert(containers12.length === 3, `Fixture 12: exactly 3 clean mermaid containers (got ${containers12.length})`);
+
+    // No attribute breakout — no dangling "></div> from quote in label
+    assert(!html12.match(/data-mermaid-src=/), 'Fixture 12: no data-mermaid-src attribute (source stays in JS array)');
+    assert(!html12.match(/data-mermaid-src=/), 'Fixture 12: no data-mermaid-src attribute (source stays in JS array)');
+
+    // No raw Mermaid source leaking into HTML
+    assert(!html12.includes('subgraph Inputs'), 'Fixture 12: no raw mermaid source leaked into HTML');
+    assert(!html12.includes('sequenceDiagram'), 'Fixture 12: no raw mermaid source leaked into HTML');
+
+    // mermaidBlocks carries exact unmodified source
+    assert(blocks12.length === 3, `Fixture 12: mermaidBlocks has 3 entries (got ${blocks12.length})`);
+    assert(blocks12[0].includes('subgraph Inputs["1. Local Inputs'), 'Fixture 12: block[0] has quoted subgraph label intact');
+    assert(blocks12[1].includes('<br/>'), 'Fixture 12: block[1] has <br/> label intact');
+    assert(blocks12[2].includes('sequenceDiagram'), 'Fixture 12: block[2] is sequence diagram');
+  } else {
+    const html12 = result.html ?? result;
+    const blocks12 = result.mermaidBlocks ?? [];
+
+    const containers12 = html12.match(/<div class="mermaid-container" data-mermaid-index="\d+"><\/div>/g) || [];
+    assert(containers12.length === 3, `Fixture 12: exactly 3 clean mermaid containers (got ${containers12.length})`);
+    assert(!html12.match(/data-mermaid-src=/), 'Fixture 12: no data-mermaid-src attribute (source stays in JS array)');
+    assert(!html12.includes('subgraph Inputs'), 'Fixture 12: no raw mermaid source leaked into HTML');
+    assert(blocks12.length === 3, `Fixture 12: mermaidBlocks has 3 entries (got ${blocks12.length})`);
+    assert(blocks12[0].includes('subgraph Inputs["1. Local Inputs'), 'Fixture 12: block[0] has quoted subgraph label intact');
+    assert(blocks12[1].includes('<br/>'), 'Fixture 12: block[1] has <br/> label intact');
+    assert(blocks12[2].includes('sequenceDiagram'), 'Fixture 12: block[2] is sequence diagram');
+  }
 }
 
 // ---------------------------------------------------------------------------

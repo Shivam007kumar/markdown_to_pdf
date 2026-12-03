@@ -30,7 +30,7 @@ function Preview({ markdown, customCss, onRenderingChange }) {
 
     const timer = setTimeout(async () => {
       try {
-        const rendered = await renderDocument(markdown || '');
+        const { html: rendered, mermaidBlocks } = await renderDocument(markdown || '');
 
         // Check the render is still current before setting state
         if (renderIdRef.current !== currentId) return;
@@ -46,6 +46,7 @@ function Preview({ markdown, customCss, onRenderingChange }) {
               try {
                 await renderMermaidDiagrams(
                   containerRef.current,
+                  mermaidBlocks,
                   currentId,
                   () => renderIdRef.current
                 );
