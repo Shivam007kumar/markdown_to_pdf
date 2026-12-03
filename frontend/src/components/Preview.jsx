@@ -35,33 +35,35 @@ function Preview({ markdown, customCss, onRenderingChange }) {
         // Check the render is still current before setting state
         if (renderIdRef.current !== currentId) return;
 
-        setHtml(rendered);
+        // Set innerHTML imperatively — React won't touch it on parent re-renders,
+        // so Mermaid SVGs stay intact when App.jsx updates spellcheck/linter state.
+        if (containerRef.current) {
+          containerRef.current.innerHTML = rendered;
+        }
+        setHtml(rendered); // Keep state for reference (not used in JSX)
 
-        // After React flushes the HTML into the DOM, run mermaid async rendering
-        // We use a microtask (via queueMicrotask or rAF) so the ref is populated
-        requestAnimationFrame(() => {
-          if (renderIdRef.current !== currentId) return;
-          if (containerRef.current) {
-            (async () => {
-              try {
-                await renderMermaidDiagrams(
-                  containerRef.current,
-                  mermaidBlocks,
-                  currentId,
-                  () => renderIdRef.current
-                );
-              } finally {
-                if (renderIdRef.current === currentId) {
-                  onRenderingChange?.(false);
-                }
+        // Run mermaid async rendering immediately (no need for rAF — innerHTML is synchronous)
+        if (renderIdRef.current !== currentId) return;
+        if (containerRef.current) {
+          (async () => {
+            try {
+              await renderMermaidDiagrams(
+                containerRef.current,
+                mermaidBlocks,
+                currentId,
+                () => renderIdRef.current
+              );
+            } finally {
+              if (renderIdRef.current === currentId) {
+                onRenderingChange?.(false);
               }
-            })();
-          } else {
-            if (renderIdRef.current === currentId) {
-              onRenderingChange?.(false);
             }
+          })();
+        } else {
+          if (renderIdRef.current === currentId) {
+            onRenderingChange?.(false);
           }
-        });
+        }
       } catch (err) {
         console.error('[Preview] renderDocument error:', err);
         if (renderIdRef.current === currentId) {
@@ -79,10 +81,7 @@ function Preview({ markdown, customCss, onRenderingChange }) {
   return (
     <div className="p-10 max-w-4xl mx-auto shadow-sm bg-white min-h-[120%] mb-10 preview-container">
       <style ref={styleRef} />
-      <div
-        ref={containerRef}
-        dangerouslySetInnerHTML={{ __html: html }}
-      />
+      <div ref={containerRef} />
     </div>
   );
 }
