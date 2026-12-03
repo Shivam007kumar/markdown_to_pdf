@@ -448,10 +448,10 @@ export async function renderMermaidDiagrams(containerEl, mermaidBlocks, renderId
 
   mermaid.initialize({
     startOnLoad: false,
-    securityLevel: 'loose',
+    securityLevel: 'strict',
     suppressErrors: false,
     theme: 'default',
-    flowchart: { padding: 16 },
+    flowchart: { padding: 16, htmlLabels: true },
   });
 
   // Wait for fonts to load so Mermaid measures text correctly

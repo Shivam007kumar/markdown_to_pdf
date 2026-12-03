@@ -185,6 +185,44 @@ console.log('\n--- Fixture 05: Mermaid blocks ---');
 }
 
 // ---------------------------------------------------------------------------
+// Rule 4 regression: sequenceDiagram with reserved keyword 'Actor' as alias
+// ---------------------------------------------------------------------------
+console.log('\n--- Rule 4 regression: sequenceDiagram reserved-keyword error ---');
+{
+  // 'Actor' is a reserved keyword in Mermaid sequenceDiagram.
+  // "participant Actor as Test" should fail mermaid.parse() and produce an error diagnostic.
+  const src = [
+    '```mermaid',
+    'sequenceDiagram',
+    '  participant Actor as Test',
+    '  participant Parser',
+    '  Parser->>Actor: Hello',
+    '```',
+  ].join('\n');
+
+  const view = makeView(src);
+  const diags = await markdownLint(view);
+
+  const mermaidErrors = diags.filter(
+    (d) => d.severity === 'error' && d.message.includes('Mermaid')
+  );
+  console.log(`  Diagnostics (${diags.length} total, ${mermaidErrors.length} Mermaid errors):`);
+  for (const d of diags) {
+    console.log(`    [${d.severity}] from=${d.from} to=${d.to} → ${d.message}`);
+  }
+
+  assert(
+    mermaidErrors.length >= 1,
+    `sequenceDiagram with reserved keyword 'Actor' produces ≥1 Mermaid error diagnostic (got ${mermaidErrors.length})`
+  );
+
+  if (mermaidErrors.length >= 1) {
+    const d = mermaidErrors[0];
+    assert(d.from >= 0 && d.to <= src.length && d.from <= d.to, 'Mermaid error offset is within document bounds');
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Double-escaped math: \\( x^2 \\) → warning + action produces \( x^2 \)
 // ---------------------------------------------------------------------------
 console.log('\n--- Double-escaped math fix ---');
