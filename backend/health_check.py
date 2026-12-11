@@ -1,6 +1,7 @@
 import os
 import re
 import smtplib
+import ssl
 import subprocess
 import sys
 import json
@@ -54,13 +55,14 @@ EMAIL_RECEIVER = os.getenv("ALERT_RECEIVER_EMAIL") or os.getenv("alert_reciver_m
 
 
 def send_alert(subject, body):
-    if not EMAIL_SENDER or not EMAIL_PASSWORD:
-        print(f"Skipping email alert (credentials not configured): {subject}")
+    if not all((EMAIL_SENDER, EMAIL_PASSWORD, EMAIL_RECEIVER)):
+        print(f"Skipping email alert (SMTP configuration incomplete): {subject}")
         print("--- Email Body ---")
         print(body)
         print("------------------")
         return
 
+    stage = "message preparation"
     try:
         msg = MIMEMultipart()
         msg['From'] = EMAIL_SENDER
@@ -69,14 +71,20 @@ def send_alert(subject, body):
 
         msg.attach(MIMEText(body, 'plain'))
 
-        server = smtplib.SMTP('smtp.gmail.com', 587)
-        server.starttls()
-        server.login(EMAIL_SENDER, EMAIL_PASSWORD)
-        server.send_message(msg)
-        server.quit()
+        stage = "connection"
+        with smtplib.SMTP('smtp.gmail.com', 587, timeout=10) as server:
+            stage = "TLS negotiation"
+            server.starttls(context=ssl.create_default_context())
+            stage = "authentication"
+            server.login(EMAIL_SENDER, EMAIL_PASSWORD)
+            stage = "message submission"
+            server.send_message(msg)
+            stage = "connection close"
         print(f"Alert email sent: {subject}")
-    except Exception as e:
-        print(f"Failed to send alert email: {e}")
+    except smtplib.SMTPResponseException as error:
+        print(f"Alert email failed during {stage} (SMTP {error.smtp_code})")
+    except Exception as error:
+        print(f"Alert email failed during {stage} ({type(error).__name__})")
 
 
 def check_health_endpoint():
@@ -113,7 +121,7 @@ def check_share_roundtrip():
             method='POST'
         )
         with urllib.request.urlopen(req, timeout=10) as response:
-            if response.status != 200:
+            if response.status != 201:
                 errors.append(f"POST /share returned status {response.status}")
                 return errors
             share_data = json.loads(response.read().decode('utf-8'))
