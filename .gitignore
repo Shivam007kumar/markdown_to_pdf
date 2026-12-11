@@ -21,7 +21,12 @@ backend/target/
 # Keys
 md2pdf-key.pem
 *.pem
-.agents/
+# Publish reviewed project context only.
+/.agents/*
+!/.agents/README.md
+!/.agents/plans/
+/.agents/plans/*
+!/.agents/plans/*.md
 .worktrees/
 
 # Root-level .env (belt-and-suspenders; frontend/.env and backend/.env are listed above)
