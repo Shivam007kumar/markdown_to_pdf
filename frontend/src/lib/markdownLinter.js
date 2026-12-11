@@ -14,7 +14,6 @@
  * Debounce is applied at the call-site via linter(markdownLint, { delay: 450 }).
  */
 
-import katex from 'katex';
 
 // ---------------------------------------------------------------------------
 // Helpers duplicated / imported from renderDocument.js
@@ -292,7 +291,8 @@ function maskedToOrigPos(maskedPos, maskedText, maskStore, maskOffsets, original
 // ---------------------------------------------------------------------------
 // Rule 3: Broken LaTeX
 // ---------------------------------------------------------------------------
-function checkBrokenLatex(maskedText, originalText, maskStore, maskOffsets) {
+async function checkBrokenLatex(maskedText, originalText, maskStore, maskOffsets) {
+  let katex;
   const diagnostics = [];
 
   // Extract $$ display math: $$...$$
@@ -300,6 +300,7 @@ function checkBrokenLatex(maskedText, originalText, maskStore, maskOffsets) {
   let m;
   while ((m = displayRe.exec(maskedText)) !== null) {
     const latex = m[1];
+    katex ??= (await import('katex')).default;
     try {
       katex.renderToString(latex, { throwOnError: true });
     } catch (err) {
@@ -318,6 +319,7 @@ function checkBrokenLatex(maskedText, originalText, maskStore, maskOffsets) {
   const displayBracketRe = /\\{1,2}\[([\s\S]*?)\\{1,2}\]/g;
   while ((m = displayBracketRe.exec(maskedText)) !== null) {
     const latex = m[1];
+    katex ??= (await import('katex')).default;
     try {
       katex.renderToString(latex, { throwOnError: true, displayMode: true });
     } catch (err) {
@@ -336,6 +338,7 @@ function checkBrokenLatex(maskedText, originalText, maskStore, maskOffsets) {
   const inlineParenRe = /\\{1,2}\(([\s\S]*?)\\{1,2}\)/g;
   while ((m = inlineParenRe.exec(maskedText)) !== null) {
     const latex = m[1];
+    katex ??= (await import('katex')).default;
     try {
       katex.renderToString(latex, { throwOnError: true });
     } catch (err) {
@@ -353,6 +356,7 @@ function checkBrokenLatex(maskedText, originalText, maskStore, maskOffsets) {
   // Extract inline $...$ math (using the same scanner as renderDocument.js)
   const inlineMathPositions = extractInlineDollarMathPositions(maskedText);
   for (const { start, end, latex } of inlineMathPositions) {
+    katex ??= (await import('katex')).default;
     try {
       katex.renderToString(latex, { throwOnError: true });
     } catch (err) {
@@ -763,7 +767,12 @@ export async function markdownLint(view) {
   diagnostics.push(...checkDoubleEscapedMath(maskedText, text, maskStore, maskOffsets));
 
   // Rule 3: Broken LaTeX (operates on masked text)
-  diagnostics.push(...checkBrokenLatex(maskedText, text, maskStore, maskOffsets));
+  try {
+    const mathDiagnostics = await checkBrokenLatex(maskedText, text, maskStore, maskOffsets);
+    diagnostics.push(...mathDiagnostics);
+  } catch (error) {
+    console.warn('Unable to check math', error);
+  }
 
   // Rule 4: Broken Mermaid (uses original text to find mermaid blocks)
   try {

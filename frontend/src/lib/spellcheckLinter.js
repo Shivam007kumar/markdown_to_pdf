@@ -1,32 +1,10 @@
-/**
- * spellcheckLinter.js
- *
- * Wraps harper.js WorkerLinter with:
- *   - binaryInlined (zero external WASM fetch — Vite bundles it inline)
- *   - 700 ms debounce managed at the call-site (see Editor.jsx)
- *   - Stale-result cancellation via a monotonic request ID
- *   - >150 KB guard (skip linting for very large docs)
- *
- * Uses Option A: WorkerLinter, which manages its own worker thread internally.
- * We use binaryInlined so the WASM is bundled as a data URL — no CDN fetches.
- */
-
-import { WorkerLinter } from 'harper.js';
-import { binaryInlined } from 'harper.js/binaryInlined';
-
+// Load Harper on demand. Vite hashes the standalone WASM by content so
+// unrelated UI updates can reuse the browser's cached dictionary.
 let _linter = null;
-
-function getLinter() {
-  if (!_linter) {
-    _linter = new WorkerLinter({ binary: binaryInlined });
-  }
-  return _linter;
-}
-
 let _latestId = 0;
 
 /**
- * Lint `text` with Harper using the inlined WASM binary.
+ * Lint `text` with Harper using the cached WASM binary.
  *
  * Returns an array of plain objects:
  *   { span: { start, end }, message, suggestions: string[] }
@@ -38,13 +16,20 @@ let _latestId = 0;
  * @returns {Promise<Array<{span:{start:number,end:number}, message:string, suggestions:string[]}>>}
  */
 export async function runSpellcheck(text) {
-  if (!text || text.length > 150000) return [];
-
   const myId = ++_latestId;
+  if (!text || text.length > 150000 || !text.trim()) return [];
 
   let lints;
   try {
-    lints = await getLinter().lint(text, { language: 'markdown' });
+    if (!_linter) {
+      const [{ WorkerLinter }, { binary }] = await Promise.all([
+        import('harper.js'),
+        import('harper.js/binary'),
+      ]);
+      if (myId !== _latestId) return [];
+      _linter = new WorkerLinter({ binary });
+    }
+    lints = await _linter.lint(text, { language: 'markdown' });
   } catch (_err) {
     return [];
   }
@@ -73,12 +58,14 @@ export async function runSpellcheck(text) {
  * Safe to call even if the linter was never initialized.
  */
 export async function disposeSpellcheckLinter() {
-  if (_linter) {
+  ++_latestId;
+  const previous = _linter;
+  _linter = null;
+  if (previous) {
     try {
-      await _linter.dispose();
+      await previous.dispose();
     } catch (_) {
       // Ignore errors during disposal
     }
-    _linter = null;
   }
 }

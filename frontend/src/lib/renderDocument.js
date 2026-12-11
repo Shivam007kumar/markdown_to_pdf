@@ -17,7 +17,6 @@
 
 import markdownIt from 'markdown-it';
 import DOMPurify from 'dompurify';
-import katex from 'katex';
 
 // markdown-it instance (singleton; tables are enabled by default in v14+)
 const md = markdownIt({ breaks: true, linkify: true, html: true });
@@ -367,6 +366,18 @@ export async function renderDocument(markdownText) {
   }
 
   // A8: KaTeX substitution (after DOMPurify so KaTeX HTML is never stripped)
+  let katex;
+  if (mathExprs.length) {
+    try {
+      const [module] = await Promise.all([
+        import('katex'),
+        import.meta.env?.MODE && import('katex/dist/katex.min.css'),
+      ]);
+      katex = module.default;
+    } catch (error) {
+      console.error('Could not load KaTeX', error);
+    }
+  }
   const mathPlaceholderRe = new RegExp(`@@MD2PDF_${nonce}_MATH_(\\d+)@@`, 'g');
   sanitized = sanitized.replace(mathPlaceholderRe, (match, idx) => {
     const expr = mathExprs[+idx];
@@ -374,6 +385,7 @@ export async function renderDocument(markdownText) {
     const { latex, display } = expr;
     let rendered;
     try {
+      if (!katex) throw new Error("KaTeX unavailable");
       rendered = katex.renderToString(latex, { displayMode: display, throwOnError: true });
     } catch (err) {
       const escapedLatex = latex
@@ -381,7 +393,7 @@ export async function renderDocument(markdownText) {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
-      rendered = `<span class="math-error" title="KaTeX error: ${escapedLatex}">${escapedLatex}</span>`;
+      rendered = `<span class="math-error" title="${katex ? 'KaTeX error' : 'KaTeX unavailable'}: ${escapedLatex}">${escapedLatex}</span>`;
     }
     return rendered;
   });

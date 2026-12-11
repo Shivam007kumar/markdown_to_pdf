@@ -5,6 +5,8 @@ import './index.css'
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    <App />
+    <React.Suspense fallback={<p role="status" className="p-6 text-slate-600">Opening document…</p>}>
+      <App />
+    </React.Suspense>
   </React.StrictMode>,
 )

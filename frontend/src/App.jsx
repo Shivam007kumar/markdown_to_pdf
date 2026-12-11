@@ -1,14 +1,14 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import localforage from 'localforage';
-import Editor from './components/Editor';
-import Preview from './components/Preview';
-import CSSEditor from './components/CSSEditor';
 import ExportButton from './components/ExportButton';
 import ShareButton from './components/ShareButton';
-import SharedView from './components/SharedView';
 import WebViewBanner from './components/WebViewBanner';
 import { Type, Code, Eye, Github, ChevronLeft, Check, Clipboard, Trash2, SpellCheck } from 'lucide-react';
 
+const SharedView = React.lazy(() => import('./components/SharedView'));
+const Editor = React.lazy(() => import('./components/Editor'));
+const CSSEditor = React.lazy(() => import('./components/CSSEditor'));
+const Preview = React.lazy(() => import('./components/Preview'));
 const DEFAULT_MARKDOWN = '# Hello Markdown\n\nEdit me to see live preview!\n\n$$x^2 + y^2 = z^2$$';
 
 function App() {
@@ -291,12 +291,6 @@ function App() {
       return () => clearTimeout(timer);
     }
   }, [hasUserContent, hasShownTooltip]);
-
-  const [debouncedMarkdown, setDebouncedMarkdown] = useState(markdown);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedMarkdown(markdown), 300);
-    return () => clearTimeout(timer);
-  }, [markdown]);
 
   const resolvedMarkdownForExport = useMemo(() => {
     let result = markdown;
@@ -637,7 +631,7 @@ function App() {
           </div>
           
           <div className="flex-1 overflow-auto bg-white p-4 md:p-6 min-h-0">
-            <Preview markdown={debouncedMarkdown} customCss={customCss} onRenderingChange={setIsMermaidRendering} />
+            <Preview markdown={markdown} customCss={customCss} onRenderingChange={setIsMermaidRendering} />
           </div>
         </div>
       </main>
