@@ -1,5 +1,32 @@
 # Changelog
 
+## v2.1.0 · 12 December 2026
+
+### Added
+
+- Local document library with legacy draft migration, automatic Markdown titles, and per-document rename, duplicate, and delete actions.
+- Collapsible Documents sidebar, mobile drawer, compact toolbar, and System, Light, and Dark appearance settings.
+- Resizable split panes, optional synchronized scrolling, and touch-friendly Markdown, CSS, and Preview controls.
+- A4 and Letter paper settings, orientation icons, print presets, margin/font/spacing options, and estimated page guides.
+
+### Changed
+
+- The editor loads on demand. KaTeX and Mermaid load when needed, and Harper's dictionary is cached as a separate WebAssembly asset.
+- PDF export suggests the document title as the filename. Custom CSS stays within the paper preview, and Light and Dark export the same paper colors.
+- Shared documents can be copied into the recipient's local library. Existing links retain their seven-day expiry policy.
+
+### Fixed
+
+- Document actions use stable IDs and preserve pending edits in the open draft when another draft is changed.
+- Mermaid diagrams remain intact across preview updates. Broken blocks show an inline error so other diagrams can render.
+- The health checker accepts HTTP 201 when creating a share. SMTP diagnostics report the failing stage without printing credentials.
+- The landing page’s sidebar toggle moves with its pane and clears the Documents heading when docked.
+
+### Verified
+
+- 146 frontend checks passed. Chrome release checks covered mobile widths, production builds, and A4 and Letter PDFs in both orientations.
+- Production CI/CD succeeded. A share created in the deployed editor opened in a fresh browser context, and **Edit a copy** worked. [Deployment run](https://github.com/Shivam007kumar/markdown_to_pdf/actions/runs/48944846517)
+
 ## [v2.0.0] — v2 Re-architecture
 
 **Client-side rendering pipeline**
@@ -14,9 +41,9 @@
 
 **Rust (Axum) + Redis share service**
 
-- New `POST /shared` endpoint accepts zstd-compressed payloads and stores them in Redis with a 7-day TTL.
+- `POST /api/share` accepts a JSON document snapshot. The backend compresses it with zstd and stores it in Redis for seven days.
 - Share IDs are 12-character CSPRNG-generated strings.
-- `GET /shared/:id` returns the compressed payload; the browser decodes and renders it.
+- `GET /api/share/:id` retrieves the document as JSON for the public viewer at `/shared/:id`.
 - Per-IP rate limiting via Redis. Server-side title/CSS sanitization before storage.
 
 **Zero external render APIs**
@@ -26,8 +53,8 @@
 
 **Test coverage**
 
-- 94/94 frontend tests (Vitest).
-- 25/25 backend integration tests (`cargo test`), run live against Redis in CI.
+- Frontend renderer and linter checks.
+- Rust backend checks run against Redis in CI.
 
 ---
 
