@@ -1,9 +1,17 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import localforage from 'localforage';
+import { mapScroll, usePreference, useTheme } from './lib/workspace';
+import ThemeControl from './components/ThemeControl';
+import OrientationControl from './components/OrientationControl';
+import PaperSettings from './components/PaperSettings';
+import { documentStyles } from './lib/paper';
+import { documentTitle } from './lib/documentTitle';
+import DocumentLibrary from './components/DocumentLibrary';
+import { commitDocumentCommand, emptyDocument, loadLibrary, sameDraft } from './lib/documents';
 import ExportButton from './components/ExportButton';
 import ShareButton from './components/ShareButton';
 import WebViewBanner from './components/WebViewBanner';
-import { Type, Code, Eye, Github, ChevronLeft, Check, Clipboard, Trash2, SpellCheck } from 'lucide-react';
+import { Type, Code, Eye, ChevronLeft, Clipboard, PanelLeft, SpellCheck } from 'lucide-react';
 
 const SharedView = React.lazy(() => import('./components/SharedView'));
 const Editor = React.lazy(() => import('./components/Editor'));
@@ -12,12 +20,90 @@ const Preview = React.lazy(() => import('./components/Preview'));
 const DEFAULT_MARKDOWN = '# Hello Markdown\n\nEdit me to see live preview!\n\n$$x^2 + y^2 = z^2$$';
 
 function App() {
+  const { theme, setTheme, dark } = useTheme();
+  const [storedSplit, setSplit] = usePreference('md2pdf-panel-width', 50);
+  const [sync, setSync] = usePreference('md2pdf-scroll-sync', false);
+  const workspaceRef = useRef(null);
+  const editorScrollRef = useRef(null);
+  const editorViewRef = useRef(null);
+  const previewScrollRef = useRef(null);
+  const programmaticScroll = useRef(new WeakMap());
+  const split = Number.isFinite(storedSplit) ? Math.max(25, Math.min(75, storedSplit)) : 50;
+
+  const [dockOpen, setDockOpen] = usePreference('md2pdf-sidebar-open', false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [viewport, setViewport] = useState(() => window.innerWidth);
+  const toggleRef = useRef(null);
+  const focusNewDocument = useRef(null);
+  const wideViewport = viewport >= 1200;
+  const dockable = wideViewport && (viewport - 288) * Math.min(split, 100 - split) / 100 >= 320;
+  const libraryOpen = wideViewport ? dockOpen : drawerOpen;
+  const headerOrientation = viewport - (dockable && libraryOpen ? 280 : 0) >= 900;
+  const setLibraryOpen = wideViewport ? setDockOpen : setDrawerOpen;
+
+  useEffect(() => {
+    const resize = () => setViewport(window.innerWidth);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+
+  useEffect(() => {
+    if (wideViewport) setDrawerOpen(false);
+  }, [wideViewport]);
+
+  useEffect(() => {
+    editorViewRef.current?.requestMeasure();
+  }, [libraryOpen, dockable]);
+
+  function closeLibrary({ focusEditor = false } = {}) {
+    setLibraryOpen(false);
+    requestAnimationFrame(() => {
+      const editor = editorViewRef.current;
+      if (focusEditor && editor?.contentDOM.getClientRects().length) editor.focus();
+      else toggleRef.current?.focus();
+    });
+  }
+
+  const documentToggle = <button type="button" className="document-toggle document-icon"
+    aria-label={libraryOpen ? 'Close Documents' : 'Open Documents'} title="Documents"
+    aria-expanded={libraryOpen} aria-controls={libraryOpen ? 'documents-panel' : undefined}
+    ref={toggleRef} onClick={() => libraryOpen ? closeLibrary() : setLibraryOpen(true)}>
+    <PanelLeft size={20} aria-hidden="true" />
+  </button>;
+
+  function syncScroll(source, target) {
+    if (!sync || activeMobileView === 'css' || !matchMedia('(min-width: 768px)').matches || !target) return;
+    const expected = programmaticScroll.current.get(source);
+    programmaticScroll.current.delete(source);
+    if (expected !== undefined && Math.abs(expected - source.scrollTop) < 2) return;
+    target.scrollTop = mapScroll(source, target, editorViewRef.current, previewScrollRef.current);
+    programmaticScroll.current.set(target, target.scrollTop);
+  }
+
+  function dragSeparator(event) {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    const { left, width } = workspaceRef.current.getBoundingClientRect();
+    setSplit(Math.max(25, Math.min(75, (event.clientX - left) / width * 100)));
+  }
+
   const [markdown, setMarkdown] = useState('');
   const [customCss, setCustomCss] = useState('h1 {\n  color: #2c3e50;\n}');
   const [hasUserContent, setHasUserContent] = useState(false);
   const [imageMap, setImageMap] = useState({});
   const [saveStatus, setSaveStatus] = useState('idle'); // idle, saving, saved
   const [isInitialized, setIsInitialized] = useState(false);
+  const [documents, setDocuments] = useState([]);
+  const [activeId, setActiveId] = useState(null);
+  const [storageError, setStorageError] = useState('');
+  const [saveProblem, setSaveProblem] = useState(null);
+  const [copyId, setCopyId] = useState(null);
+  const savedDraft = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const pendingWrite = useRef(Promise.resolve());
+  const saveTimer = useRef(null);
+  const switching = useRef(false);
+  const [pageSettings, setPageSettings] = useState({ paperSize: 'A4', margin: 20, preset: 'default', font: 'default', spacing: 'default' });
+  const [guides, setGuides] = useState(false);
   const [title, setTitle] = useState('');
   const [landscape, setLandscape] = useState(false);
   const [isMermaidRendering, setIsMermaidRendering] = useState(false);
@@ -197,8 +283,6 @@ function App() {
 
   // Mobile states
   const [activeMobileView, setActiveMobileView] = useState('preview'); // 'preview', 'editor', 'css'
-  const [showTooltip, setShowTooltip] = useState(false);
-  const [hasShownTooltip, setHasShownTooltip] = useState(false);
 
   // Routing: check for /shared/:id before any localforage reads
   const sharedMatch = window.location.pathname.match(/^\/shared\/([A-Za-z0-9]{12})\/?$/);
@@ -206,10 +290,10 @@ function App() {
   if (isSharedPath && !sharedMatch) {
     // Invalid /shared/... path — render not-found
     return (
-      <div className="flex items-center justify-center min-h-screen bg-slate-50 p-6">
+      <div className="flex items-center justify-center min-h-screen shell-canvas p-6">
         <div className="text-center max-w-sm flex flex-col gap-4">
           <p className="text-2xl font-bold text-slate-800">Link not found</p>
-          <p className="text-slate-500 text-sm leading-relaxed">
+          <p className="shell-muted text-sm leading-relaxed">
             This shared link has expired or does not exist.
           </p>
           <a
@@ -223,74 +307,143 @@ function App() {
     );
   }
   if (sharedMatch) {
-    return <SharedView id={sharedMatch[1]} />;
+    return <SharedView id={sharedMatch[1]} theme={theme} onThemeChange={setTheme} />;
   }
 
-  // Load draft on mount
+  function showDocument(doc) {
+    const value = { ...emptyDocument, ...doc };
+    savedDraft.current = doc ?? null;
+    setActiveId(doc?.id ?? null);
+    setMarkdown(value.markdown);
+    setTitle(value.title ?? '');
+    setCustomCss(value.customCss);
+    setImageMap(value.imageMap);
+    setLandscape(value.landscape);
+    const { paperSize, margin, preset, font, spacing } = value;
+    setPageSettings({ paperSize, margin, preset, font, spacing });
+    setHasUserContent(Boolean(doc));
+  }
+
   useEffect(() => {
-    localforage.getItem('md2pdf_draft').then((draft) => {
-      if (draft) {
-        if (draft.markdown !== undefined) setMarkdown(draft.markdown);
-        if (draft.customCss !== undefined) setCustomCss(draft.customCss);
-        if (draft.imageMap !== undefined) setImageMap(draft.imageMap);
-        setHasUserContent(true);
-      }
+    let cancelled = false;
+    loadLibrary().then(library => {
+      if (cancelled) return;
+      setDocuments(library.documents);
+      showDocument(library.documents.find(doc => doc.id === library.activeId));
       setIsInitialized(true);
+    }).catch(() => {
+      if (!cancelled) setStorageError('Could not open saved documents. Reload to try again.');
     });
-    localforage.getItem('md2pdf-title').then(v => { if (v) setTitle(v); });
-    localforage.getItem('md2pdf-landscape').then(v => { if (v !== null) setLandscape(!!v); });
-    localforage.getItem('md2pdf-spellcheck').then(v => { if (v !== null && v !== undefined) setSpellcheckEnabled(!!v); });
+    localforage.getItem('md2pdf-spellcheck').then(value => {
+      if (!cancelled && value !== null) setSpellcheckEnabled(Boolean(value));
+    }).catch(console.warn);
+    return () => { cancelled = true; };
   }, []);
 
-  // Save to draft whenever content changes
+  const effectiveTitle = useMemo(() => documentTitle({ title, markdown }), [title, markdown]);
+  const snapshot = { ...pageSettings, id: activeId, title, markdown, customCss, imageMap, landscape };
+
+  function reportSaveProblem(error) {
+    if (error.library) setDocuments(error.library.documents);
+    setSaveStatus('idle');
+    if (error.code === 'missing') {
+      setStorageError('That document is no longer available. The document list was refreshed.');
+    } else if (error.code === 'conflict') {
+      setSaveProblem('conflict');
+      setStorageError('This document changed in another tab. Your edits are still in the editor.');
+    } else {
+      setSaveProblem('storage');
+      setStorageError('Could not save to browser storage. Your edits are still in the editor.');
+    }
+  }
+
+  function pendingDraft(value) {
+    const saved = savedDraft.current;
+    if (!value.id || sameDraft(value, saved)) return undefined;
+    return { snapshot: value, revision: saved?.revision ?? 0 };
+  }
+
+  function saveDraft(value) {
+    pendingWrite.current = pendingWrite.current.then(async () => {
+      if (savedDraft.current?.id !== value.id) return;
+      const draft = pendingDraft(value);
+      if (!draft) return;
+      const { library } = await commitDocumentCommand({ type: 'save' }, { draft });
+      const saved = library.documents.find(doc => doc.id === value.id);
+      savedDraft.current = { ...value, revision: saved.revision };
+      setDocuments(library.documents);
+      setStorageError('');
+      setSaveProblem(null);
+      setSaveStatus('saved');
+    }).catch(reportSaveProblem);
+    return pendingWrite.current;
+  }
+
   useEffect(() => {
-    if (!isInitialized) return;
-    
-    // Don't auto-save if everything is completely empty and no user content yet
-    if (!hasUserContent && markdown === '' && Object.keys(imageMap).length === 0) return;
-    
+    if (!isInitialized || !activeId || switching.current || saveProblem || sameDraft(snapshot, savedDraft.current)) return;
     setSaveStatus('saving');
-    
-    const draftData = {
-      markdown,
-      customCss,
-      imageMap
-    };
-    
-    const timer = setTimeout(() => {
-      localforage.setItem('md2pdf_draft', draftData).then(() => {
-        setSaveStatus('saved');
-        setTimeout(() => setSaveStatus('idle'), 2500);
+    saveTimer.current = setTimeout(() => saveDraft(snapshot), 300);
+    return () => clearTimeout(saveTimer.current);
+  }, [isInitialized, activeId, title, markdown, customCss, imageMap, landscape, pageSettings, saveProblem, documents]);
+
+  async function changeDocument(command, { recover = false, restoreFocus = true } = {}) {
+    if (!isInitialized || switching.current) return false;
+    if (command.type === 'open' && command.id === activeId) return true;
+    const focused = document.activeElement;
+    switching.current = true;
+    clearTimeout(saveTimer.current);
+    setBusy(true);
+    setCopyId(null);
+    try {
+      await pendingWrite.current;
+      const draft = recover ? undefined : pendingDraft(snapshot);
+      const { library, copyId } = await commitDocumentCommand(command, { activeId, draft });
+      setDocuments(library.documents);
+      const active = library.documents.find(doc => doc.id === library.activeId);
+      if (library.activeId !== activeId) {
+        const newBlank = command.type === 'create' && active && !active.markdown;
+        focusNewDocument.current = newBlank ? active.id : null;
+        showDocument(active);
+        setActiveMobileView(newBlank ? 'editor' : 'preview');
+      } else if (active && (draft || (command.type === 'rename' && command.id === activeId))) {
+        savedDraft.current = { ...snapshot, title: active.title, revision: active.revision };
+        setTitle(active.title ?? '');
+      }
+      setCopyId(copyId ?? null);
+      setStorageError('');
+      setSaveProblem(null);
+      setSaveStatus('saved');
+      return true;
+    } catch (error) {
+      reportSaveProblem(error);
+      if (error.code === 'missing') saveDraft(snapshot);
+      return false;
+    } finally {
+      switching.current = false;
+      setBusy(false);
+      if (restoreFocus) requestAnimationFrame(() => {
+        if (focused?.isConnected) focused.focus({ preventScroll: true });
       });
-    }, 800); // Debounce saving
-    
-    return () => clearTimeout(timer);
-  }, [markdown, customCss, imageMap, isInitialized, hasUserContent]);
+    }
+  }
 
-  // Auto-save title
-  useEffect(() => {
-    const t = setTimeout(() => localforage.setItem('md2pdf-title', title), 300);
-    return () => clearTimeout(t);
-  }, [title]);
+  const printCss = useMemo(() => documentStyles(pageSettings, customCss), [pageSettings, customCss]);
+  const storageNotice = storageError && <p role="alert" className="px-3 py-2 text-sm text-red-700">
+    {storageError}
+    {saveProblem === 'storage' && activeId && <button type="button" className="ml-2 underline" onClick={() => saveDraft(snapshot)}>Retry save</button>}
+    {saveProblem === 'conflict' && activeId && <button type="button" className="ml-2 underline" disabled={busy}
+      onClick={() => changeDocument({ type: 'create', fields: snapshot }, { recover: true })}>Save edits as a separate copy</button>}
+  </p>;
 
-  // Auto-save landscape
-  useEffect(() => {
-    localforage.setItem('md2pdf-landscape', landscape);
-  }, [landscape]);
+  const library = libraryOpen && <DocumentLibrary documents={documents} activeId={activeId}
+    busy={busy || !isInitialized} effectiveTitle={effectiveTitle} onCommand={changeDocument}
+    onClose={closeLibrary} overlay={!dockable} copyId={copyId} storageNotice={storageNotice} appearance={<ThemeControl theme={theme} onChange={setTheme} />} />;
 
   // Auto-save spellcheck toggle
   useEffect(() => {
-    localforage.setItem('md2pdf-spellcheck', spellcheckEnabled);
-  }, [spellcheckEnabled]);
+    if (isInitialized) localforage.setItem('md2pdf-spellcheck', spellcheckEnabled).catch(console.warn);
+  }, [isInitialized, spellcheckEnabled]);
 
-  useEffect(() => {
-    if (hasUserContent && !hasShownTooltip) {
-      setShowTooltip(true);
-      setHasShownTooltip(true);
-      const timer = setTimeout(() => setShowTooltip(false), 4500);
-      return () => clearTimeout(timer);
-    }
-  }, [hasUserContent, hasShownTooltip]);
 
   const resolvedMarkdownForExport = useMemo(() => {
     let result = markdown;
@@ -303,53 +456,34 @@ function App() {
   const handlePaste = async () => {
     try {
       const text = await navigator.clipboard.readText();
-      if (text) {
-        setMarkdown(text);
-        setHasUserContent(true);
-        setActiveMobileView('preview');
-      }
-    } catch (err) {
-      console.error('Clipboard access denied or failed:', err);
-      // Fallback is handled by the textarea below the button, no alert needed.
+      if (text.trim()) await changeDocument({ type: 'create', fields: { markdown: text } });
+    } catch (error) {
+      console.error('Clipboard access denied or failed:', error);
     }
   };
 
-  const handleManualPaste = (e) => {
-    const text = e.target.value;
-    setMarkdown(text);
-    if (text.trim() !== '') {
-      setHasUserContent(true);
-      setActiveMobileView('preview');
-    }
+  const handleManualPaste = event => {
+    if (event.target.value.trim()) changeDocument({ type: 'create', fields: { markdown: event.target.value } });
   };
 
-  const loadExample = () => {
-    setMarkdown(DEFAULT_MARKDOWN);
-    setHasUserContent(true);
-    setActiveMobileView('preview');
-  };
-
-  const handleClearDocument = async () => {
-    await localforage.removeItem('md2pdf_draft');
-    setMarkdown('');
-    setCustomCss('h1 {\n  color: #2c3e50;\n}');
-    setImageMap({});
-    setHasUserContent(false);
-    setActiveMobileView('preview');
-  };
+  const loadExample = () => changeDocument({ type: 'create', fields: { markdown: DEFAULT_MARKDOWN } });
 
   // Render Landing State (Zero Content)
   if (!hasUserContent) {
     return (
-      <div className="flex flex-col h-screen bg-slate-50 font-sans text-slate-900 items-center justify-center p-6 sm:p-8">
+      <div className="documents-frame">
+      {library}
+      <div className="documents-landing relative flex flex-col h-screen font-sans items-center justify-center p-6 sm:p-8">
+        <div className="absolute start-3 top-3" data-print-hide="true">{documentToggle}</div>
         <WebViewBanner />
+        {!libraryOpen && storageNotice}
         <div className="max-w-md w-full flex flex-col items-center gap-6">
           <div className="w-20 h-20 flex items-center justify-center rounded-2xl bg-white p-3 shadow-md border border-slate-200">
             {/* The white logo looks better on a dark bg, but keeping docs_white with black tint or use docs.png */}
             <img src="/docs.png" alt="MD2PDF Logo" className="w-full h-full object-contain" />
           </div>
-          <h1 className="text-4xl md:text-5xl font-bold tracking-tight bg-gradient-to-r from-slate-900 to-slate-700 bg-clip-text text-transparent text-center">MD2PDF</h1>
-          <p className="text-slate-500 text-center text-lg leading-relaxed">
+          <h1 className="text-4xl md:text-5xl font-bold tracking-tight text-center">MD2PDF</h1>
+          <p className="shell-muted text-center text-lg leading-relaxed">
             Convert Markdown into beautiful PDFs instantly.
           </p>
 
@@ -364,212 +498,92 @@ function App() {
             
             <div className="relative w-full">
               <textarea 
+                disabled={busy || !isInitialized}
                 placeholder="Or manually paste plain markdown here..."
                 onChange={handleManualPaste}
                 rows={5}
-                className="w-full p-4 rounded-xl border border-slate-200 shadow-inner bg-white text-sm focus:ring-2 focus:ring-slate-900 focus:outline-none resize-none"
+                className="landing-input w-full p-4 rounded-xl shadow-inner text-sm resize-none"
               />
             </div>
 
             <button 
               onClick={loadExample}
-              className="text-slate-500 hover:text-slate-800 text-sm font-medium underline underline-offset-4 mt-2 transition-colors"
+              className="shell-muted text-sm font-medium underline underline-offset-4 mt-2 transition-colors"
             >
               Start with an example template
             </button>
-            <div className="mt-8 px-6 py-4 bg-white/40 backdrop-blur-xl border border-white/60 rounded-2xl shadow-sm w-full">
-              <p className="text-sm text-center text-slate-700 font-medium">
-                If you find MD2PDF useful, show some love with a <a href="https://github.com/Shivam007kumar/markdown_to_pdf" target="_blank" rel="noopener noreferrer" className="text-blue-600 font-bold hover:underline">⭐ Star on GitHub</a>!
+            <div className="mt-8 px-6 py-4 landing-card rounded-2xl shadow-sm w-full">
+              <p className="text-sm text-center font-medium">
+                If you find MD2PDF useful, show some love with a <a href="https://github.com/Shivam007kumar/markdown_to_pdf" target="_blank" rel="noopener noreferrer" className="shell-link font-bold hover:underline">⭐ Star on GitHub</a>!
               </p>
             </div>
           </div>
         </div>
       </div>
+      </div>
     );
   }
 
   return (
-    <div className="app-shell flex flex-col h-screen bg-white font-sans text-slate-900 overflow-hidden relative">
+    <div className="documents-frame">
+    {library}
+    <div inert={busy ? "" : undefined} className="app-shell flex flex-col h-screen font-sans overflow-hidden relative">
       <WebViewBanner />
-      {/* Header */}
-      <header className="px-4 md:px-6 py-2 md:py-3 border-b border-slate-200 bg-white z-10 shrink-0">
-
-        {/* Mobile Row 1: Logo + MD2PDF (left) · Share + Export PDF (right) */}
-        <div className="flex items-center justify-between gap-2 md:hidden">
-          <div className="flex items-center gap-2 min-w-0 shrink">
-            <div className="w-8 h-8 flex shrink-0 items-center justify-center rounded-lg bg-white p-1 shadow-sm border border-slate-200/60">
-              <img src="/docs.png" alt="MD2PDF Logo" className="w-full h-full object-contain drop-shadow-sm" />
-            </div>
-            <div className="flex flex-col min-w-0">
-              <h1 className="text-xl font-bold tracking-tight bg-gradient-to-r from-slate-900 to-slate-700 bg-clip-text text-transparent leading-none">MD2PDF</h1>
-              {saveStatus === 'saving' && <span className="text-[10px] text-slate-400 font-medium mt-0.5 animate-pulse">Saving...</span>}
-              {saveStatus === 'saved' && <span className="text-[10px] text-emerald-500 font-medium mt-0.5 truncate">Saved</span>}
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <ExportButton title={title} landscape={landscape} isPrinting={isMermaidRendering} />
-            <ShareButton title={title} markdown={resolvedMarkdownForExport} customCss={customCss} />
-          </div>
+        {!libraryOpen && storageNotice}
+      <header className="workspace-toolbar" aria-label="Document toolbar">
+        {documentToggle}
+        <div className="workspace-document-title">
+          <h1 title={effectiveTitle}>{effectiveTitle}</h1>
+          <span className="workspace-save-status" role="status">
+            {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'saved' ? 'Saved' : ''}
+          </span>
         </div>
-
-        {/* Mobile Row 2: Title input · Orientation · Spellcheck · Clear */}
-        <div className="flex items-center gap-2 mt-2 md:hidden">
-          <input
-            type="text"
-            value={title}
-            onChange={e => setTitle(e.target.value)}
-            placeholder="Document title…"
-            className="h-8 flex-1 min-w-0 bg-gray-50 focus:bg-white border border-gray-200 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 rounded-md px-3 py-1 text-sm font-medium text-gray-800 placeholder-gray-400 outline-none transition-colors"
-          />
-          {/* Mobile orientation icon button */}
-          <button
-            className="md:hidden h-8 w-9 flex shrink-0 items-center justify-center border border-slate-200 rounded-md hover:bg-slate-50 transition-colors text-slate-600"
-            onClick={() => setLandscape(prev => !prev)}
-            title={landscape ? 'Switch to Portrait' : 'Switch to Landscape'}
-            aria-label={landscape ? 'Switch to Portrait' : 'Switch to Landscape'}
-          >
-            {landscape ? (
-              // Landscape icon (horizontal page)
-              <svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                <rect x="1" y="4" width="16" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.5"/>
-              </svg>
-            ) : (
-              // Portrait icon (vertical page)
-              <svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-                <rect x="4" y="1" width="10" height="16" rx="1.5" stroke="currentColor" strokeWidth="1.5"/>
-              </svg>
-            )}
-          </button>
-          {/* Spellcheck toggle */}
-          <button
-            onClick={() => setSpellcheckEnabled(prev => !prev)}
-            title={spellcheckEnabled ? 'Disable spellcheck' : 'Enable spellcheck'}
-            className={`flex shrink-0 items-center justify-center h-8 w-8 border rounded-md transition-colors ${spellcheckEnabled ? 'text-blue-700 border-blue-200 bg-blue-50 hover:bg-blue-100' : 'text-slate-600 border-slate-200 hover:bg-slate-50'}`}
-          >
-            <SpellCheck className="w-4 h-4" />
-          </button>
-          {/* Clear button */}
-          <button
-            onClick={handleClearDocument}
-            className="h-8 w-8 flex shrink-0 items-center justify-center border border-gray-200 rounded-md text-gray-400 hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors"
-            title="Clear Document"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Desktop row — hidden on mobile */}
-        <div className="hidden md:flex items-center gap-2">
-          {/* Logo + MD2PDF */}
-          <div className="flex items-center gap-3 shrink-0">
-            <div className="w-10 h-10 flex shrink-0 items-center justify-center rounded-xl bg-white p-1.5 shadow-sm border border-slate-200/60 transition-transform hover:scale-105">
-              <img src="/docs.png" alt="MD2PDF Logo" className="w-full h-full object-contain drop-shadow-sm" />
-            </div>
-            <div className="flex flex-col min-w-0">
-              <h1 className="text-2xl font-bold tracking-tight bg-gradient-to-r from-slate-900 to-slate-700 bg-clip-text text-transparent leading-none">MD2PDF</h1>
-              {saveStatus === 'saving' && <span className="text-[11px] text-slate-400 font-medium mt-0.5 animate-pulse">Saving...</span>}
-              {saveStatus === 'saved' && <span className="text-[11px] text-emerald-500 font-medium mt-0.5 truncate">Saved</span>}
-            </div>
-          </div>
-
-          {/* Title input */}
-          <input
-            type="text"
-            value={title}
-            onChange={e => setTitle(e.target.value)}
-            placeholder="Document title…"
-            className="h-9 flex-none w-52 bg-gray-50 focus:bg-white border border-gray-200 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 rounded-md px-3 py-1 text-sm font-medium text-gray-800 placeholder-gray-400 outline-none transition-colors"
-          />
-
-          {/* Desktop sliding pill orientation toggle */}
-          <div className={`orientation-toggle${landscape ? ' landscape' : ''}`} role="group" aria-label="Page orientation">
-            <button
-              className={`orientation-option${!landscape ? ' active' : ''}`}
-              onClick={() => setLandscape(false)}
-              aria-pressed={!landscape}
-            >
-              📄 Portrait
-            </button>
-            <button
-              className={`orientation-option${landscape ? ' active' : ''}`}
-              onClick={() => setLandscape(true)}
-              aria-pressed={landscape}
-            >
-              🖥 Landscape
-            </button>
-          </div>
-
-          {/* Spellcheck toggle */}
-          <button
-            onClick={() => setSpellcheckEnabled(prev => !prev)}
-            title={spellcheckEnabled ? 'Disable spellcheck' : 'Enable spellcheck'}
-            className={`flex shrink-0 items-center gap-1.5 text-sm font-medium border rounded-lg px-2.5 py-1.5 h-9 transition-colors ${spellcheckEnabled ? 'text-blue-700 border-blue-200 bg-blue-50 hover:bg-blue-100' : 'text-slate-600 border-slate-200 hover:bg-slate-50'}`}
-          >
-            <SpellCheck className="w-4 h-4" />
-            <span>Spellcheck</span>
-          </button>
-
-          {/* Clear button */}
-          <button
-            onClick={handleClearDocument}
-            className="h-9 md:px-2.5 flex shrink-0 items-center justify-center border border-gray-200 rounded-md text-gray-400 hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors px-2.5"
-            title="Clear Document"
-          >
-            <Trash2 className="w-4 h-4" />
-            <span className="ml-1.5 hidden lg:inline text-sm font-medium">Clear</span>
-          </button>
-
-          {/* GitHub link */}
-          <a
-            href="https://github.com/Shivam007kumar/markdown_to_pdf"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex shrink-0 items-center gap-2 text-sm font-semibold text-slate-700 border border-gray-300 bg-white hover:bg-gray-50 hover:border-gray-400 px-3 py-1.5 h-9 rounded-lg transition-all"
-            title="Star us on GitHub!"
-          >
-            <Github className="w-4 h-4" />
-            <span className="hidden lg:inline">Star on GitHub</span>
-          </a>
-
-          {/* Share + Export PDF */}
-          <div className="flex shrink-0 items-center gap-2 ml-auto">
-            <ExportButton title={title} landscape={landscape} isPrinting={isMermaidRendering} />
-            <ShareButton title={title} markdown={resolvedMarkdownForExport} customCss={customCss} />
-          </div>
-        </div>
+        {headerOrientation && <OrientationControl landscape={landscape} onChange={setLandscape} />}
+        <PaperSettings settings={pageSettings} onChange={(key, value) => setPageSettings(prev => ({ ...prev, [key]: value }))}
+          showOrientation={!headerOrientation} landscape={landscape} onLandscapeChange={setLandscape}
+          guides={guides} onGuidesChange={setGuides} />
+        <ExportButton title={effectiveTitle} landscape={landscape} isPrinting={isMermaidRendering} paperSettings={pageSettings} />
+        <ShareButton title={effectiveTitle} markdown={resolvedMarkdownForExport} customCss={printCss} />
       </header>
 
+      <nav className="workspace-mobile-modes md:hidden" aria-label="Workspace view" data-print-hide="true">
+        {[['editor', 'Markdown', Type], ['css', 'CSS', Code], ['preview', 'Preview', Eye]].map(([mode, label, Icon]) => (
+          <button key={mode} type="button" aria-pressed={activeMobileView === mode} onClick={() => setActiveMobileView(mode)}>
+            <Icon size={15} aria-hidden="true" /> {label}
+          </button>
+        ))}
+      </nav>
       {/* Main Content: Flex column on mobile, row on tablet/desktop */}
-      <main className="split-workspace flex flex-col md:flex-row flex-1 overflow-hidden min-h-0 relative">
+      <main ref={workspaceRef} style={{ "--editor-width": `${split}%` }} className="split-workspace flex flex-col md:flex-row flex-1 overflow-hidden min-h-0 relative">
         
         {/* Editor Panel 
             Mobile: Show only if activeMobileView is 'editor' or 'css'
             Desktop (md+): Always show taking half width (w-1/2)
         */}
         <div className={`editor-pane
-          md:w-1/2 md:flex flex-col border-r border-slate-200 min-h-0 bg-white
+          md:w-[var(--editor-width)] md:shrink-0 md:grow-0 md:flex flex-col min-h-0
           ${(activeMobileView === 'editor' || activeMobileView === 'css') ? 'flex flex-1 absolute inset-0 z-20 md:static' : 'hidden md:flex'}
         `}>
           {/* Editor Header/Tabs */}
-          <div className="flex border-b border-slate-200 bg-slate-50 shrink-0 justify-between items-center">
-            <div className="flex">
+          <div className="pane-toolbar flex justify-end md:justify-between">
+            <div className="hidden md:flex">
               <button 
                 onClick={() => setActiveMobileView('editor')}
-                className={`flex items-center gap-2 px-4 md:px-6 py-3 text-sm font-medium transition-colors ${activeMobileView === 'editor' ? 'bg-white border-r border-slate-200 text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                className={`flex items-center gap-2 px-4 md:px-6 py-3 text-sm font-medium transition-colors ${activeMobileView === 'editor' ? 'pane-tab-selected' : 'pane-tab-idle'}`}
               >
                 <Type className="w-4 h-4" />
                 <span className="hidden sm:inline">Markdown</span>
               </button>
               <button 
                 onClick={() => setActiveMobileView('css')}
-                className={`flex items-center gap-2 px-4 md:px-6 py-3 text-sm font-medium transition-colors ${activeMobileView === 'css' ? 'bg-white border-l border-r border-slate-200 text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                className={`flex items-center gap-2 px-4 md:px-6 py-3 text-sm font-medium transition-colors ${activeMobileView === 'css' ? 'pane-tab-selected' : 'pane-tab-idle'}`}
               >
                 <Code className="w-4 h-4" />
                 <span className="hidden sm:inline">CSS</span>
               </button>
             </div>
             
-            {/* Mobile "Done" button to close editor overlay */}
+            {/* Markdown tools */}
             <div className="flex items-center gap-2">
               {(hasDoubleEscapedMath || hasUndelimitedLatex) && (
                 <button
@@ -580,22 +594,33 @@ function App() {
                   Fix LaTeX
                 </button>
               )}
-              <button 
-                onClick={() => setActiveMobileView('preview')}
-                className="md:hidden flex items-center gap-1.5 px-4 text-sm font-semibold text-blue-600 hover:text-blue-800"
-              >
-                <Check className="w-4 h-4" />
-                Done
-              </button>
+              {activeMobileView !== 'css' && <button type="button"
+                className="workspace-icon-button" aria-label="Spellcheck" title="Spellcheck"
+                aria-pressed={spellcheckEnabled} onClick={() => setSpellcheckEnabled(prev => !prev)}>
+                <SpellCheck size={17} aria-hidden="true" />
+              </button>}
             </div>
           </div>
 
           {/* Editor Container */}
-          <div className="flex-1 overflow-auto bg-white min-h-0">
+          <div className="flex-1 overflow-auto min-h-0" onScrollCapture={event => {
+            if (!event.target.classList?.contains('cm-scroller')) return;
+            editorScrollRef.current = event.target;
+            syncScroll(event.target, previewScrollRef.current);
+          }}>
             {activeMobileView === 'css' ? (
-              <CSSEditor value={customCss} onChange={setCustomCss} />
+              <CSSEditor key={activeId} dark={dark} value={customCss} onChange={setCustomCss} />
             ) : (
-              <Editor 
+              <Editor key={activeId}
+                onEditorView={view => {
+                  editorViewRef.current = view;
+                  editorScrollRef.current = view.scrollDOM;
+                  if (focusNewDocument.current === activeId) {
+                    focusNewDocument.current = null;
+                    requestAnimationFrame(() => { if (view.dom.isConnected) view.focus(); });
+                  }
+                }}
+                dark={dark}
                 value={markdown} 
                 onChange={(val) => { setMarkdown(val); }} 
                 onImageAdded={(blobUrl, base64) => setImageMap(prev => ({...prev, [blobUrl]: base64}))} 
@@ -607,57 +632,44 @@ function App() {
           </div>
         </div>
 
+        <div role="separator" aria-label="Editor width" aria-orientation="vertical" tabIndex={0}
+          aria-valuemin={25} aria-valuemax={75} aria-valuenow={Math.round(split)}
+          className="hidden w-2 shrink-0 cursor-col-resize touch-none bg-slate-200 hover:bg-sky-300 focus-visible:bg-sky-400 md:block"
+          data-print-hide="true"
+          onPointerDown={event => event.currentTarget.setPointerCapture(event.pointerId)}
+          onPointerMove={dragSeparator}
+          onKeyDown={event => {
+            const next = { ArrowLeft: split - 2, ArrowRight: split + 2, Home: 25, End: 75 }[event.key];
+            if (next === undefined) return;
+            event.preventDefault();
+            setSplit(Math.max(25, Math.min(75, next)));
+          }} />
+
         {/* Preview Panel
             Mobile: Show only if activeMobileView is 'preview'
             Desktop (md+): Always show taking half width
         */}
         <div className={`preview-pane
-          md:w-1/2 bg-slate-50 min-h-0
+          md:flex-1 md:min-w-0 min-h-0
           ${activeMobileView === 'preview' ? 'flex flex-col flex-1 relative' : 'hidden md:flex flex-col'}
         `}>
-          {/* Top Bar on Mobile for Edit Button */}
-          <div className="flex items-center justify-between px-4 py-2 border-b border-slate-200 bg-slate-50 shrink-0" data-print-hide="true">
-            <div className="flex items-center gap-2 text-sm font-medium text-slate-500">
-              <Eye className="w-4 h-4" />
-              Live Preview
+          <div className="pane-toolbar hidden md:flex justify-between gap-2 px-4 py-2" data-print-hide="true">
+            <div className="flex items-center gap-2 text-sm font-medium shell-muted">
+              <Eye className="w-4 h-4" aria-hidden="true" /> Live Preview
             </div>
-            <button
-              onClick={() => setActiveMobileView('editor')}
-              className="md:hidden flex items-center gap-1.5 px-4 py-1.5 bg-white border border-slate-200 shadow-sm rounded-lg text-sm font-semibold text-slate-700 active:bg-slate-100 transition-transform active:scale-95"
-            >
-              <Type className="w-4 h-4" />
-              Edit
-            </button>
+            <label className="flex items-center gap-1 text-xs">
+              <input type="checkbox" checked={sync} onChange={event => setSync(event.target.checked)} /> Sync scrolling
+            </label>
           </div>
-          
-          <div className="flex-1 overflow-auto bg-white p-4 md:p-6 min-h-0">
-            <Preview markdown={markdown} customCss={customCss} onRenderingChange={setIsMermaidRendering} />
+
+          <div ref={previewScrollRef} onScroll={event => syncScroll(event.currentTarget, editorScrollRef.current)}
+            className="preview-scroll paper-boundary flex-1 overflow-auto p-4 md:p-6 min-h-0">
+            <Preview markdown={resolvedMarkdownForExport} customCss={printCss} paperSettings={{ ...pageSettings, landscape }} guides={guides} onRenderingChange={setIsMermaidRendering} />
           </div>
         </div>
       </main>
 
-      {/* Floating Star on Desktop Only */}
-      <div className={`hidden md:flex fixed bottom-6 left-4 z-40 transition-all duration-300 ${activeMobileView !== 'preview' ? 'opacity-0 pointer-events-none translate-y-4' : 'opacity-100 translate-y-0'}`}>
-        <div className="relative flex items-center">
-          
-          {/* Fading Tooltip */}
-          <div className={`absolute left-16 px-4 py-2 bg-slate-800/90 backdrop-blur-md text-white font-semibold text-sm rounded-2xl shadow-xl border border-white/10 whitespace-nowrap transition-all duration-700 origin-left ${showTooltip ? 'opacity-100 scale-100 translate-x-0' : 'opacity-0 scale-95 -translate-x-2 pointer-events-none'}`}>
-            Show some love! ⭐
-            <div className="absolute top-1/2 -left-2 -translate-y-1/2 w-0 h-0 border-t-8 border-t-transparent border-b-8 border-b-transparent border-r-8 border-r-slate-800/90"></div>
-          </div>
-
-          <a
-            href="https://github.com/Shivam007kumar/markdown_to_pdf"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex shadow-[0_8px_32px_rgba(0,0,0,0.12)] items-center justify-center bg-white/40 backdrop-blur-2xl saturate-[150%] border-t border-l border-white/70 border-b border-r border-white/40 p-3.5 rounded-full text-slate-700 hover:scale-110 hover:bg-white/60 transition-all"
-            title="Show some love on GitHub!"
-          >
-            <Github className="w-6 h-6" />
-          </a>
-        </div>
-      </div>
-
+    </div>
     </div>
   );
 }

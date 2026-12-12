@@ -1,6 +1,6 @@
 # Project context
 
-Start with the [editor roadmap](plans/editor-roadmap.md). It lists the proposed delivery order, implementation touchpoints and checks for each feature. Update the relevant section with decisions and links to merged changes as work lands.
+Start with the [editor workspace redesign](plans/editor-workspace.md) for the next development session. It covers automatic titles, document navigation, mobile controls and appearance. The [original editor roadmap](plans/editor-roadmap.md) describes the underlying document library, print settings and split workspace. Update each plan with decisions and links to merged changes as work lands.
 
 ## What belongs here
 

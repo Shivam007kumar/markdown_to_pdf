@@ -106,14 +106,15 @@ function ShareButton({ title, markdown, customCss }) {
 
   return (
     <>
-      <div className="flex items-center gap-1">
+      <div className="share-action flex items-center gap-1">
         <button
           onClick={handleShare}
           disabled={status === 'loading'}
+          aria-label={status === 'loading' ? 'Sharing…' : 'Share'}
           title="Share this document"
           className={`share-button flex items-center gap-2 px-2.5 py-1.5 h-8 md:h-9 rounded-lg font-semibold transition-all shadow active:scale-95 text-xs md:px-3 md:text-sm ${
             status === 'loading'
-              ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+              ? 'bg-slate-300 shell-muted cursor-not-allowed'
               : 'bg-blue-600 text-white hover:bg-blue-700'
           }`}
         >
@@ -130,7 +131,7 @@ function ShareButton({ title, markdown, customCss }) {
           )}
         </button>
         {status === 'error' && (
-          <span className="text-[11px] text-red-500 max-w-[180px] text-right leading-tight">
+          <span role="alert" className="share-action-error text-[11px] text-red-700 dark:text-red-300 text-right leading-tight">
             {errorMsg}
           </span>
         )}
@@ -142,24 +143,24 @@ function ShareButton({ title, markdown, customCss }) {
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4"
           onClick={(e) => { if (e.target === e.currentTarget) handleClose(); }}
         >
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 flex flex-col gap-4">
+          <div className="share-dialog-surface rounded-2xl shadow-2xl w-full max-w-md p-6 flex flex-col gap-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">Link copied!</h2>
+              <h2 className="text-lg font-bold">Link copied!</h2>
               <button
                 onClick={handleClose}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                className="p-1 rounded-lg shell-muted shell-hover transition-colors"
                 aria-label="Close"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <p className="text-sm text-slate-500">
+            <p className="text-sm shell-muted">
               Your document is now shareable. The link has been copied to your clipboard.
             </p>
 
-            <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
-              <span className="text-sm text-slate-700 flex-1 select-all break-all font-mono">
+            <div className="flex items-center gap-2 share-url-surface rounded-lg px-3 py-2">
+              <span className="text-sm flex-1 select-all break-all font-mono">
                 {shareUrl}
               </span>
               <button
@@ -174,11 +175,11 @@ function ShareButton({ title, markdown, customCss }) {
               </button>
             </div>
 
-            <p className="text-xs text-slate-400 text-center">Expires in 7 days</p>
+            <p className="text-xs shell-muted text-center">Expires in 7 days</p>
 
             <button
               onClick={handleClose}
-              className="mt-1 text-sm text-slate-500 hover:text-slate-800 font-medium underline underline-offset-2 self-center transition-colors"
+              className="mt-1 text-sm shell-muted shell-hover font-medium underline underline-offset-2 self-center transition-colors"
             >
               Dismiss
             </button>

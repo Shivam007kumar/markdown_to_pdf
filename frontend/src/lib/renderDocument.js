@@ -345,13 +345,24 @@ export async function renderDocument(markdownText) {
   textForMd = textForMd.replace(currPlaceholderRe, (match, idx) => currStore[+idx] ?? match);
 
   // A6: markdown-it render
-  let rawHtml = md.render(textForMd);
+  const env = {};
+  const tokens = md.parse(textForMd, env);
+  // Only expose source positions when preprocessing preserved line positions.
+  if (textForMd.split('\n').length === markdownText.split('\n').length) {
+    for (const token of tokens) {
+      if (token.level === 0 && token.nesting === 1 && token.map) {
+        token.attrSet('data-source-line', String(token.map[0] + 1));
+      }
+    }
+  }
+  const rawHtml = md.renderer.render(tokens, md.options, env);
 
   // A7: DOMPurify sanitize (security boundary — BEFORE inserting KaTeX/mermaid HTML)
   let sanitized;
   if (typeof window !== 'undefined' && window.document) {
     // Browser environment — DOMPurify uses the real DOM
     sanitized = DOMPurify.sanitize(rawHtml, {
+      FORBID_TAGS: ['style'],
       ADD_TAGS: ['math', 'mq-cursor'],
       ADD_ATTR: ['xmlns', 'display', 'mathvariant'],
     });
@@ -359,6 +370,7 @@ export async function renderDocument(markdownText) {
     // Node / test environment — use a JSDOM-backed purify injected via setNodePurify()
     sanitized = _nodePurify
       ? _nodePurify.sanitize(rawHtml, {
+          FORBID_TAGS: ['style'],
           ADD_TAGS: ['math', 'mq-cursor'],
           ADD_ATTR: ['xmlns', 'display', 'mathvariant'],
         })

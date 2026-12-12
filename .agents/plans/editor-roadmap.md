@@ -1,6 +1,8 @@
 # Editor roadmap
 
-All five features are proposed. Each section is an independently reviewable change. Start with document storage so later features can save per-document settings. Settle print geometry before mapping scroll positions.
+The first implementation of all five features is in the local workspace. The checklist below records the original scope and the remaining acceptance checks.
+
+The preview shows estimated page breaks. Native print preview remains the final pagination check. Shared links carry the preset as document CSS and retain their existing default paper settings. Scroll sync uses source anchors when Markdown preprocessing preserves line positions and falls back to proportional scrolling in other documents.
 
 ## 1. Multiple local documents
 

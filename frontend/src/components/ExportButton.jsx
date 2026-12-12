@@ -1,43 +1,50 @@
+import { pdfFilenameTitle } from '../lib/documentTitle';
 import React from 'react';
+import { paperGeometry } from '../lib/paper';
 import { Download, Loader2 } from 'lucide-react';
 
-function ExportButton({ title, landscape, isPrinting }) {
+let finishPendingPrint;
+
+function ExportButton({ title, landscape, isPrinting, paperSettings }) {
   const handleExport = () => {
     if (isPrinting) return;
+    finishPendingPrint?.();
 
     // Inject dynamic @page orientation style
     const existingStyle = document.getElementById('page-orientation-style');
     if (existingStyle) existingStyle.remove();
     const styleEl = document.createElement('style');
     styleEl.id = 'page-orientation-style';
-    styleEl.textContent = landscape
-      ? '@page { size: A4 landscape; margin: 20mm; }'
-      : '@page { size: A4 portrait; margin: 20mm; }';
+    const { size, margin } = paperGeometry({ ...paperSettings, landscape });
+    styleEl.textContent = `@page { size: ${size} ${landscape ? 'landscape' : 'portrait'}; margin: ${margin}mm; }`;
     document.head.appendChild(styleEl);
 
     // Set document title for PDF filename
     const prevTitle = document.title;
-    document.title = (title && title.trim()) ? title.trim() : 'MD2PDF-Document';
+    document.title = pdfFilenameTitle(title);
 
-    // Print
-    window.print();
-
-    // Restore after print dialog closes
     const restoreTitle = () => {
+      finishPendingPrint = undefined;
+      clearTimeout(timeout);
       document.title = prevTitle;
       styleEl.remove();
       window.removeEventListener('afterprint', restoreTitle);
     };
+    const timeout = setTimeout(restoreTitle, 60000);
     window.addEventListener('afterprint', restoreTitle);
-    // Fallback timer in case afterprint does not fire
-    setTimeout(() => {
-      document.title = prevTitle;
-      if (styleEl.parentNode) styleEl.remove();
-    }, 60000);
+    finishPendingPrint = restoreTitle;
+    try {
+      window.print();
+    } catch (error) {
+      restoreTitle();
+      throw error;
+    }
   };
 
   return (
     <button
+      type="button"
+      aria-label={isPrinting ? 'Preparing PDF' : 'Export PDF'}
       onClick={handleExport}
       disabled={isPrinting}
       title="Tip: Turn off 'Headers and footers' in Chrome's print dialog."
@@ -50,12 +57,12 @@ function ExportButton({ title, landscape, isPrinting }) {
       {isPrinting ? (
         <>
           <Loader2 className="w-4 h-4 animate-spin" />
-          Preparing…
+          <span className="export-button-label">Preparing…</span>
         </>
       ) : (
         <>
           <Download className="w-4 h-4" />
-          Export PDF
+          <span className="export-button-label">Export PDF</span>
         </>
       )}
     </button>

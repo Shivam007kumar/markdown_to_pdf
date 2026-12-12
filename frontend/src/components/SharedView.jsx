@@ -1,6 +1,9 @@
+import { documentTitle } from '../lib/documentTitle';
 import React, { useState, useEffect } from 'react';
-import localforage from 'localforage';
+import { commitDocumentCommand } from '../lib/documents';
 import Preview from './Preview';
+import { AppearanceButton } from './ThemeControl';
+import OrientationControl from './OrientationControl';
 import ExportButton from './ExportButton';
 import WebViewBanner from './WebViewBanner';
 import { Copy, Check, Edit3, Loader2 } from 'lucide-react';
@@ -36,7 +39,7 @@ function copyToClipboard(text) {
   }
 }
 
-function SharedView({ id }) {
+function SharedView({ id, theme, onThemeChange }) {
   const [state, setState] = useState('loading'); // loading | error | ready
   const [doc, setDoc] = useState(null);
   const [landscape, setLandscape] = useState(false);
@@ -72,25 +75,21 @@ function SharedView({ id }) {
 
   const handleEditCopy = async () => {
     if (!doc) return;
-    const confirmed = window.confirm(
-      'Replace your current local draft with a copy of this shared note?'
-    );
-    if (!confirmed) return;
-    await localforage.setItem('md2pdf-title', doc.title);
-    await localforage.setItem('md2pdf-markdown', doc.markdown);
-    await localforage.setItem('md2pdf-css', doc.custom_css);
-    await localforage.setItem('md2pdf_draft', {
-      markdown: doc.markdown,
-      customCss: doc.custom_css,
-      imageMap: {},
-    });
-    window.location.href = '/';
+    try {
+      await commitDocumentCommand({
+        type: 'create',
+        fields: { title: doc.title, markdown: doc.markdown, customCss: doc.custom_css },
+      });
+      window.location.href = '/';
+    } catch {
+      window.alert('Could not save a local copy. Check available browser storage and try again.');
+    }
   };
 
   if (state === 'loading') {
     return (
-      <div className="flex items-center justify-center min-h-screen bg-slate-50">
-        <div className="flex flex-col items-center gap-3 text-slate-500">
+      <div className="flex items-center justify-center min-h-screen shell-canvas">
+        <div className="flex flex-col items-center gap-3 shell-muted">
           <Loader2 className="w-8 h-8 animate-spin" />
           <span className="text-sm font-medium">Loading shared document…</span>
         </div>
@@ -100,10 +99,10 @@ function SharedView({ id }) {
 
   if (state === 'error') {
     return (
-      <div className="flex items-center justify-center min-h-screen bg-slate-50 p-6">
+      <div className="flex items-center justify-center min-h-screen shell-canvas p-6">
         <div className="text-center max-w-sm flex flex-col gap-4">
-          <p className="text-2xl font-bold text-slate-800">Link not found</p>
-          <p className="text-slate-500 text-sm leading-relaxed">
+          <p className="text-2xl font-bold shell-text">Link not found</p>
+          <p className="shell-muted text-sm leading-relaxed">
             This shared link has expired or does not exist.
           </p>
           <a
@@ -129,17 +128,17 @@ function SharedView({ id }) {
     .replace(/>/g, '');
 
   return (
-    <div className="shared-view-container bg-white">
+    <div className="shared-view-container shell-canvas">
       <WebViewBanner />
 
       {/* Header bar — hidden on print */}
       <div
-        className="flex flex-wrap items-center gap-2 px-4 md:px-6 py-3 border-b border-slate-200 bg-white"
+        className="shared-toolbar flex flex-wrap items-center gap-2 px-4 md:px-6 py-3"
         data-print-hide="true"
       >
         {/* Title */}
-        <span className="font-bold text-slate-800 text-base md:text-lg flex-1 min-w-0 truncate">
-          {doc.title || 'Shared Document'}
+        <span className="font-bold shell-text text-base md:text-lg flex-1 min-w-0 truncate">
+          {documentTitle(doc)}
         </span>
 
         {/* Expiry badge */}
@@ -147,21 +146,16 @@ function SharedView({ id }) {
           {formatExpiry(doc.ttl_seconds)}
         </span>
 
-        {/* Landscape toggle */}
-        <button
-          onClick={() => setLandscape((prev) => !prev)}
-          className="shrink-0 text-xs font-medium px-3 py-1.5 border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors text-slate-600"
-        >
-          {landscape ? 'Landscape' : 'Portrait'}
-        </button>
+        <AppearanceButton theme={theme} onChange={onThemeChange} />
+        <OrientationControl landscape={landscape} onChange={setLandscape} />
 
         {/* Save as PDF */}
-        <ExportButton title={doc.title} landscape={landscape} isPrinting={isPrinting} />
+        <ExportButton title={documentTitle(doc)} landscape={landscape} isPrinting={isPrinting} />
 
         {/* Copy Link */}
         <button
           onClick={handleCopyLink}
-          className="shrink-0 flex items-center gap-1.5 text-xs font-semibold px-3 py-2 border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors text-slate-700"
+          className="shrink-0 flex items-center gap-1.5 text-xs font-semibold px-3 py-2 shell-outline rounded-lg transition-colors shell-muted"
         >
           {linkCopied ? (
             <><Check className="w-3.5 h-3.5 text-green-600" /> Copied</>
@@ -181,7 +175,7 @@ function SharedView({ id }) {
       </div>
 
       {/* Document content */}
-      <div className="p-4 md:p-8">
+      <div className="paper-boundary p-4 md:p-8">
         <Preview
           markdown={doc.markdown}
           customCss={sanitizedCss}

@@ -38,7 +38,7 @@ function buildSpellcheckExtension(enabled) {
   }, { delay: 700 });
 }
 
-function Editor({ value, onChange, onImageAdded, onHasDoubleEscapedMath, onHasUndelimitedLatex, spellcheckEnabled }) {
+function Editor({ onEditorView, dark, value, onChange, onImageAdded, onHasDoubleEscapedMath, onHasUndelimitedLatex, spellcheckEnabled }) {
   const lastDiagsRef = useRef([]);
   const spellcheckEnabledRef = useRef(spellcheckEnabled);
   const viewRef = useRef(null);
@@ -137,7 +137,7 @@ function Editor({ value, onChange, onImageAdded, onHasDoubleEscapedMath, onHasUn
   });
 
   return (
-    <div className="h-full w-full bg-white flex justify-center">
+    <div className="h-full w-full flex justify-center">
       <CodeMirror
         value={value}
         height="100%"
@@ -150,10 +150,11 @@ function Editor({ value, onChange, onImageAdded, onHasDoubleEscapedMath, onHasUn
           spellcheckCompartment.of(buildSpellcheckExtension(spellcheckEnabled !== false)),
         ]}
         onCreateEditor={(view) => {
+          onEditorView?.(view);
           viewRef.current = view;
         }}
         onChange={(val) => onChange(val)}
-        theme="light"
+        theme={dark ? "dark" : "light"}
         className="text-base w-full max-w-4xl px-2 sm:px-4 md:px-8 pb-12"
         basicSetup={{
           lineNumbers: true,
